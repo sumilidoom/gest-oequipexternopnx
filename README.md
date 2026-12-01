@@ -18,6 +18,7 @@ Só contam notas confirmadas (STATUSNOTA = L). As TOPs 1986, 2025 e 2027 não s�
 | Parte | Onde fica |
 |---|---|
 | Tabelas `cmd_*` e views `cmd_v_*` | Supabase (projeto `sistemacomercialpnx`) — SQL em `supabase/migrations/` |
+| Função `cmd-ut-ler-recibo` (leitura dos recibos de utensílios com a Claude) | Supabase Edge Functions — código em `supabase/functions/cmd-ut-ler-recibo/` |
 | Função `cmd-login` (login com usuário e senha do Sankhya) | Supabase Edge Functions — código em `supabase/functions/cmd-login/` |
 | Função `cmd-sync-sankhya` (somente leitura no Sankhya) | Supabase Edge Functions — código em `supabase/functions/cmd-sync-sankhya/` |
 | Agendamento a cada 5 min (últimos 15 dias) + releitura completa diária às 03:40 UTC | `pg_cron`: `cmd_comodato_sync_5min`, `cmd_comodato_sync_completo_diario` |
@@ -36,3 +37,14 @@ Para bloquear alguém: `update cmd_usuarios set ativo = false where nomusu = 'FU
 - **Planilha inicial**: importa a planilha do Milênio (CSV UTF-8, separado por `;`) e define a data de corte.
 
 > ⚠️ Planilhas (`.csv`, `.xlsx`) estão no `.gitignore` e nunca devem ir para o GitHub, porque o repositório é público.
+
+
+## Utensílios de padaria
+
+Aba **Utensílios**: formas, bandejas, talheres e outros utensílios nas lojas e no estoque.
+
+- **Recibos**: arraste o RAR/ZIP (ou PDFs e fotos) com os recibos assinados. O navegador abre o pacote e transforma cada PDF em imagem (`vendor/libarchive`, `vendor/pdfjs`), e a função `cmd-ut-ler-recibo` lê com a Claude: loja (pelo CNPJ), data, itens e quantidades. Nada entra no saldo sem conferência; os textos já conferidos são reconhecidos sozinhos nas próximas leituras. Arquivos já lidos são pulados.
+- **Saldo nas lojas** = recibos conferidos + notas de envio − notas de devolução.
+- **Notas de envio**: documento gerencial numerado, sem valor fiscal nem financeiro, para imprimir e colher a assinatura. Baixa o estoque.
+- **Estoque** = compras do Sankhya dos produtos vinculados (desde `ut_estoque_desde` em `cmd_config`) + ajustes/contagens − envios + devoluções.
+- **Cadastro e vínculo**: catálogo próprio de utensílios, com os códigos do Sankhya ligados a cada um (com fator), como no Estoque PI.

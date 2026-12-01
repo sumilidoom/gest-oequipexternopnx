@@ -57,6 +57,9 @@
         <button data-aba="estoque" data-titulo="Estoque de equipamentos" data-sub="O que está guardado na Matriz e em Teresina, segundo o Sankhya">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21V8l9-5 9 5v13"/><path d="M7 21v-8h10v8M7 17h10"/></svg>
           Estoque</button>
+        <button data-aba="utensilios" data-titulo="Utensílios" data-sub="Formas, bandejas, talheres e outros utensílios nas lojas e no estoque">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 2v8a3 3 0 0 0 6 0V2M10 2v20M17 2c-1.7 1.4-2.5 3.4-2.5 6.5 0 2.6 1 4 2.5 4.5V22"/></svg>
+          Utensílios</button>
         <button data-aba="notas" data-titulo="Notas fiscais" data-sub="Remessas (TOP 1156) e retornos (TOPs 1256, 1271, 1997, e 1986/2025/2027 só com equipamento) vindos do Sankhya">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>
           Notas fiscais</button>
@@ -133,6 +136,87 @@
         </section>
       </main>
 
+      <!-- UTENSILIOS -->
+      <main id="aba-utensilios" class="aba oculto">
+        <div class="resumo" id="ut-resumo"></div>
+        <nav class="subabas" id="ut-subabas">
+          <button data-ut="lojas" class="ativa">Saldo nas lojas</button>
+          <button data-ut="recibos">Recibos <span id="ut-qtd-conferir" class="contador oculto"></span></button>
+          <button data-ut="envios">Notas de envio</button>
+          <button data-ut="estoque">Estoque</button>
+          <button data-ut="cadastro">Cadastro e vínculo</button>
+        </nav>
+
+        <section class="painel ut-sub" id="ut-lojas">
+          <div class="filtros">
+            <input id="ut-busca-lojas" type="search" placeholder="Buscar loja ou utensílio..." />
+            <select id="ut-visao-lojas"><option value="loja">Por loja</option><option value="item">Por utensílio</option></select>
+            <select id="ut-cat-lojas"><option value="">Todas as categorias</option></select>
+            <button id="ut-exportar-lojas" class="secundario">Exportar CSV</button>
+          </div>
+          <div class="tabela-wrap grande"><table id="ut-tabela-lojas"></table></div>
+        </section>
+
+        <section class="painel ut-sub oculto" id="ut-recibos">
+          <label class="arquivo" id="ut-zona-arquivo">
+            <input type="file" id="ut-arquivo" multiple accept=".rar,.zip,.pdf,.jpg,.jpeg,.png,.webp" />
+            <b>Arraste aqui o RAR ou ZIP com os recibos</b><br />
+            <span class="sutil">ou PDFs e fotos soltos. Cada recibo é lido pela IA e fica esperando a sua conferência; arquivos já lidos são pulados.</span>
+          </label>
+          <div id="ut-progresso" class="ut-progresso oculto">
+            <div class="ut-barra"><div id="ut-barra"></div></div>
+            <div class="linha-botoes"><span id="ut-progresso-texto" class="sutil"></span><button id="ut-parar" class="secundario">Parar</button></div>
+          </div>
+          <div class="filtros" style="margin-top:18px">
+            <input id="ut-busca-recibos" type="search" placeholder="Buscar arquivo, loja ou item..." />
+            <select id="ut-status-recibos">
+              <option value="LIDO">A conferir</option><option value="CONFERIDO">Conferidos</option>
+              <option value="DESCARTADO">Descartados</option><option value="ERRO">Com erro de leitura</option><option value="">Todos</option>
+            </select>
+            <button id="ut-confirmar-completos" class="secundario">Confirmar os completos</button>
+          </div>
+          <div class="tabela-wrap grande"><table id="ut-tabela-recibos"></table></div>
+        </section>
+
+        <section class="painel ut-sub oculto" id="ut-envios">
+          <div class="filtros">
+            <input id="ut-busca-envios" type="search" placeholder="Buscar nº, loja ou utensílio..." />
+            <button id="ut-nova-nota">Nova nota de envio</button>
+          </div>
+          <div class="tabela-wrap grande"><table id="ut-tabela-envios"></table></div>
+        </section>
+
+        <section class="painel ut-sub oculto" id="ut-estoque">
+          <div class="filtros">
+            <input id="ut-busca-estoque" type="search" placeholder="Buscar utensílio..." />
+            <button id="ut-novo-ajuste" class="secundario">Ajuste / contagem</button>
+          </div>
+          <p class="sutil" id="ut-estoque-explica" style="margin-top:0"></p>
+          <div class="tabela-wrap grande"><table id="ut-tabela-estoque"></table></div>
+        </section>
+
+        <section class="ut-sub oculto" id="ut-cadastro">
+          <div class="ut-duas">
+            <section class="painel">
+              <div class="painel-topo"><h2>Utensílios</h2><button id="ut-novo-item">Novo utensílio</button></div>
+              <div class="filtros"><input id="ut-busca-itens" type="search" placeholder="Buscar utensílio..." /></div>
+              <div class="tabela-wrap"><table id="ut-tabela-itens"></table></div>
+            </section>
+            <section class="painel">
+              <div class="painel-topo"><h2>Produtos do Sankhya</h2><span class="sutil" id="ut-qtd-produtos"></span></div>
+              <div class="filtros">
+                <input id="ut-busca-produtos" type="search" placeholder="Buscar código ou descrição..." />
+                <select id="ut-filtro-produtos">
+                  <option value="sugestao">Sugestões (parecem utensílios)</option><option value="vinculados">Vinculados</option>
+                  <option value="sem">Sem vínculo</option><option value="ignorados">Ignorados</option><option value="todos">Todos</option>
+                </select>
+              </div>
+              <div class="tabela-wrap"><table id="ut-tabela-produtos"></table></div>
+            </section>
+          </div>
+        </section>
+      </main>
+
       <!-- NOTAS -->
       <main id="aba-notas" class="aba oculto">
         <section class="painel">
@@ -198,10 +282,19 @@
     <div id="detalhe-cliente"></div>
   </aside>
 
+  <div id="ut-fundo" class="fundo-detalhe oculto"></div>
+  <aside id="ut-gaveta" class="gaveta larga">
+    <button id="ut-fechar" class="fechar" title="Fechar">✕</button>
+    <div id="ut-gaveta-conteudo"></div>
+  </aside>
+  <div id="ut-impressao" class="ut-impressao"></div>
+
   <div id="aviso" class="aviso oculto"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
   <script src="app.js"></script>
+  <script src="vendor/pdfjs/pdf.min.js"></script>
+  <script src="utensilios.js"></script>
 </body>
 </html>

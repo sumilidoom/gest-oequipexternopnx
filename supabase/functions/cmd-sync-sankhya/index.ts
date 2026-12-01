@@ -1,6 +1,7 @@
 // cmd-sync-sankhya — Comodatos: SOMENTE LEITURA no Sankhya.
 // Le as notas de remessa (TOP 1156) e retorno (1256, 1271, 1997; e 1986, 2025, 2027 so com equipamento) e grava em cmd_notas / cmd_notas_itens.
-// Tambem copia o estoque de equipamentos de cada empresa/local (TGFEST) para cmd_estoque.
+// Tambem copia o estoque de equipamentos de cada empresa/local (TGFEST) para cmd_estoque,
+// a lista de produtos de uso/consumo para o catalogo de utensilios e as compras dos utensilios vinculados.
 // Chamada pelo pg_cron a cada 5 min (header x-cron-key = cmd_segredos.cron_secret)
 // ou por usuario logado pelo Sankhya (cmd_usuarios ativo) pelo botao "Atualizar agora".
 // Body opcional: { "completo": true } relê todo o historico; padrao = ultimos 15 dias.
@@ -224,12 +225,56 @@ Deno.serve(async (req) => {
     })
     if (eEst) throw new Error('cmd_estoque: ' + eEst.message)
 
+    // Utensilios: lista de produtos do Sankhya para vincular ao catalogo (uso/consumo, imobilizado e revenda ativos).
+    // Pesada: so na leitura completa, quando a lista esta vazia ou quando pedido ({ produtos: true }).
+    const { count: qtdProd } = await admin.from('cmd_ut_sk_produtos').select('codprod', { count: 'exact', head: true })
+    let produtosUt = 0
+    if (body?.completo || body?.produtos || !qtdProd) {
+      const prods = await consulta(bearer,
+        `SELECT P.CODPROD, P.DESCRPROD, P.CODVOL, P.CODGRUPOPROD, P.USOPROD, P.ATIVO
+           FROM TGFPRO P WHERE P.USOPROD IN ('C', 'I', 'R') AND P.ATIVO = 'S'`)
+      for (const l of lotes(prods, 1000)) {
+        const { error } = await admin.from('cmd_ut_sk_produtos').upsert(
+          l.map((r) => ({ codprod: Number(r.CODPROD), descrprod: r.DESCRPROD, codvol: r.CODVOL, codgrupoprod: Number(r.CODGRUPOPROD),
+                          usoprod: r.USOPROD, ativo: r.ATIVO, atualizado_em: new Date().toISOString() })),
+          { onConflict: 'codprod' })
+        if (error) throw new Error('cmd_ut_sk_produtos: ' + error.message)
+      }
+      produtosUt = prods.length
+    }
+
+    // Utensilios: compras (TIPMOV C, confirmadas) dos produtos vinculados, desde ut_estoque_desde.
+    const { data: vinc } = await admin.from('cmd_ut_sk_produtos').select('codprod').not('item_id', 'is', null).eq('ignorar', false)
+    const codsUt = (vinc || []).map((x: any) => Number(x.codprod))
+    let entradasUt = 0
+    if (codsUt.length) {
+      const desdeUt = /^\d{4}-\d{2}-\d{2}$/.test(String(c.ut_estoque_desde)) ? String(c.ut_estoque_desde) : '2026-12-01'
+      const ent: Record<string, any>[] = []
+      for (const l of lotes(codsUt, 500)) {
+        ent.push(...(await consulta(bearer,
+          `SELECT I.NUNOTA, I.SEQUENCIA, I.CODPROD, C.NUMNOTA, C.CODTIPOPER, C.DTNEG, C.CODPARC, P.NOMEPARC, I.QTDNEG
+             FROM TGFITE I JOIN TGFCAB C ON C.NUNOTA = I.NUNOTA LEFT JOIN TGFPAR P ON P.CODPARC = C.CODPARC
+            WHERE C.TIPMOV = 'C' AND C.STATUSNOTA = 'L' AND C.DTNEG >= TO_DATE('${desdeUt}','YYYY-MM-DD')
+              AND I.CODPROD IN (${l.join(',')})`)))
+      }
+      await admin.from('cmd_ut_sk_entradas').delete().gte('nunota', 0)
+      for (const l of lotes(ent, 1000)) {
+        const { error } = await admin.from('cmd_ut_sk_entradas').insert(l.map((r) => ({
+          nunota: Number(r.NUNOTA), sequencia: Number(r.SEQUENCIA), codprod: Number(r.CODPROD),
+          numnota: r.NUMNOTA != null ? Number(r.NUMNOTA) : null, codtipoper: Number(r.CODTIPOPER), dtneg: data(r.DTNEG),
+          codparc: Number(r.CODPARC), nomeparc: r.NOMEPARC, qtd: Number(r.QTDNEG),
+        })))
+        if (error) throw new Error('cmd_ut_sk_entradas: ' + error.message)
+      }
+      entradasUt = ent.length
+    }
+
     await admin.from('cmd_sync_log').update({
       finalizado_em: new Date().toISOString(), ok: true,
       notas_lidas: cab.length, notas_gravadas: notas.length, notas_removidas: removidas,
     }).eq('id', log?.id)
 
-    return J({ ok: true, notas: notas.length, itens: linhasItens.length, removidas, estoque: est.length })
+    return J({ ok: true, notas: notas.length, itens: linhasItens.length, removidas, estoque: est.length, produtos_ut: produtosUt, entradas_ut: entradasUt })
   } catch (e) {
     await admin.from('cmd_sync_log').update({ finalizado_em: new Date().toISOString(), ok: false, erro: String(e) }).eq('id', log?.id)
     return J({ ok: false, error: String(e) }, 500)
