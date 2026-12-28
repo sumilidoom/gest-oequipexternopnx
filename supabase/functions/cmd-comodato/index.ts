@@ -185,9 +185,10 @@ async function statusSk(nunota: number) {
 async function cadastrarBemSankhya(b: any, codemp: number, user: string, ocId: number) {
   const ja = await q(`SELECT COUNT(*) N FROM TCIBEM WHERE CODPROD = ${inteiro(b.codprod)} AND CODBEM = ${lit(b.codbem)}`)
   if (!Number(ja[0]?.N)) {
-    const ref = await q(`SELECT MAX(VLRAQUISICAO) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) VLR,
-        MAX(DESCRABREV) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) ABREV, (SELECT DESCRPROD FROM TGFPRO WHERE CODPROD = ${inteiro(b.codprod)}) PROD
-        FROM TCIBEM WHERE CODPROD = ${inteiro(b.codprod)} AND CODBEM <> '<TODOS>' AND VLRAQUISICAO > 0`)
+    const ref = await q(`SELECT X.VLR, X.ABREV, (SELECT DESCRPROD FROM TGFPRO WHERE CODPROD = ${inteiro(b.codprod)}) PROD
+        FROM (SELECT MAX(VLRAQUISICAO) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) VLR,
+                     MAX(DESCRABREV) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) ABREV
+                FROM TCIBEM WHERE CODPROD = ${inteiro(b.codprod)} AND CODBEM <> '<TODOS>' AND VLRAQUISICAO > 0) X`)
     const vlr = Number(ref[0]?.VLR) || 0
     const prod = String(ref[0]?.PROD || b.descricao || '')
     const num = (String(b.codbem).match(/(\d+)$/) || [])[1] || b.codbem
