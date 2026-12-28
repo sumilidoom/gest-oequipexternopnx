@@ -211,6 +211,19 @@ async function cadastrarBemSankhya(b: any, codemp: number, user: string, ocId: n
   await evento(ocId, 'PLAQUETA_SANKHYA', `Plaqueta ${b.codbem} cadastrada no Sankhya (imobilizado)`, user)
 }
 
+// Produto sem preco de tabela: valor das ultimas notas de comodato confirmadas do produto; senao, valor de aquisicao do bem.
+const cacheValor = new Map<number, number>()
+async function valorReferencia(codprod: number, c: any): Promise<number> {
+  if (cacheValor.has(codprod)) return cacheValor.get(codprod)!
+  const r = await q(`SELECT (SELECT MAX(I.VLRUNIT) KEEP (DENSE_RANK LAST ORDER BY C.DTNEG, C.NUNOTA) FROM TGFITE I JOIN TGFCAB C ON C.NUNOTA = I.NUNOTA
+        WHERE I.CODPROD = ${inteiro(codprod)} AND C.CODTIPOPER IN (${inteiro(c.topRemessa)}, ${inteiro(c.topRetorno)}, 1271, 1997) AND C.STATUSNOTA = 'L' AND I.VLRUNIT > 0) NOTA,
+      (SELECT MAX(VLRAQUISICAO) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) FROM TCIBEM WHERE CODPROD = ${inteiro(codprod)} AND VLRAQUISICAO > 0) BEM FROM DUAL`)
+  const vlr = Number(r[0]?.NOTA) || Number(r[0]?.BEM) || 0
+  if (vlr <= 0) throw new Error(`o produto ${codprod} nao tem preco de tabela nem valor de referencia em notas de comodato anteriores`)
+  cacheValor.set(codprod, vlr)
+  return vlr
+}
+
 async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnType<typeof config>>, user: string) {
   const itens = (oc.itens || []).filter((i: any) => i.movimento === (mov === 'REMESSA' ? 'ENTREGAR' : 'RECOLHER'))
   if (!itens.length) return null
@@ -224,6 +237,20 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
   for (const i of itens) {
     if (temBem.has(Number(i.codprod)) && (i.bens || []).length !== Number(i.qtd)) {
       throw new Falha(400, `informe as ${i.qtd} plaqueta(s) de "${i.descricao}" (informadas: ${(i.bens || []).length})`)
+    }
+  }
+
+  // nota de uma tentativa anterior que ficou so com o cabecalho (sem itens, nao confirmada): reaproveita
+  let reaproveitar: number | null = null
+  const { data: velhas } = await db.from('cmd_oc_notas_sk').select('id, nunota').eq('ocorrencia_id', oc.id).eq('movimento', mov)
+    .eq('status', 'ERRO').not('nunota', 'is', null).order('id', { ascending: false }).limit(1)
+  if (velhas?.[0]?.nunota) {
+    const r = await q(`SELECT C.STATUSNOTA, (SELECT COUNT(*) FROM TGFITE I WHERE I.NUNOTA = C.NUNOTA) ITENS FROM TGFCAB C WHERE C.NUNOTA = ${inteiro(velhas[0].nunota)}`)
+    if (r[0] && r[0].STATUSNOTA === 'A' && Number(r[0].ITENS) === 0) {
+      reaproveitar = Number(velhas[0].nunota)
+      await db.from('cmd_oc_notas_sk').update({ nunota: null, erro: `Nota ${velhas[0].nunota} reaproveitada na tentativa seguinte` }).eq('id', velhas[0].id)
+    } else if (r[0]) {
+      throw new Falha(409, `a nota ${velhas[0].nunota} da tentativa anterior ficou incompleta no Sankhya: exclua-a na Central de Notas antes de gerar de novo`)
     }
   }
 
@@ -247,12 +274,18 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
       nota: { CODPARC: String(oc.codparc), TIPMOV: t.TIPMOV, CODTIPOPER: String(top), DHTIPOPER: t.DH, NUFOP: '', ISSRETIDO: 'N' },
     })
     const cfgParc = sug?.configuracoes || {}
+    // no retorno, usa o mesmo tipo de negociacao das ultimas notas confirmadas da TOP (como sao lancadas a mao)
+    if (mov === 'RETORNO') {
+      const tv = await q(`SELECT C.CODTIPVENDA, (SELECT TO_CHAR(MAX(T.DHALTER),'DD/MM/YYYY HH24:MI:SS') FROM TGFTPV T WHERE T.CODTIPVENDA = C.CODTIPVENDA) DH FROM TGFCAB C
+        WHERE C.NUNOTA = (SELECT MAX(X.NUNOTA) FROM TGFCAB X WHERE X.CODTIPOPER = ${inteiro(top)} AND X.STATUSNOTA = 'L')`)
+      if (tv[0]?.CODTIPVENDA != null) { cfgParc.CODTIPVENDA = tv[0].CODTIPVENDA; cfgParc.DHALTER = tv[0].DH }
+    }
     const plaquetas = itens.flatMap((i: any) => (i.bens || []).map((b: any) => b.codbem))
     const obs = `OC-${String(oc.id).padStart(4, '0')} ${mov === 'REMESSA' ? 'REMESSA EM COMODATO' : 'RETORNO DE COMODATO'}${oc.tipo === 'TROCA' ? ' (TROCA)' : ''} - ${oc.cliente}.`
       + (plaquetas.length ? ` PLAQUETAS: ${plaquetas.join(', ')}.` : '')
       + ` SOLICITADO POR ${oc.solicitante || oc.criado_por}, APROVADO POR ${oc.aprovado_por || user}. GERADO PELO SISTEMA DE COMODATOS.`
     const cab: Record<string, unknown> = {
-      NUNOTA: v(''), CODEMP: v(c.codemp), CODPARC: v(oc.codparc), TIPMOV: v(t.TIPMOV), CODTIPOPER: v(top), DHTIPOPER: v(t.DH),
+      NUNOTA: v(reaproveitar ?? ''), CODEMP: v(c.codemp), CODPARC: v(oc.codparc), TIPMOV: v(t.TIPMOV), CODTIPOPER: v(top), DHTIPOPER: v(t.DH),
       NUMNOTA: v(0), SERIENOTA: v(1), DTNEG: v(`${hojeBR()} 00:00:00`), CODNAT: v(c.codnat),
       CODCENCUS: v(mov === 'REMESSA' ? c.cencusRemessa : c.cencusRetorno),
       CODTIPVENDA: v(cfgParc.CODTIPVENDA ?? 0), CODVEND: v(cfgParc.CODVEND ?? 0), CIF_FOB: v('F'), TIPFRETE: v('N'),
@@ -260,7 +293,7 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
     }
     if (cfgParc.DHALTER) cab.DHTIPVENDA = v(cfgParc.DHALTER)
     const cabRes = await sk('mgecom', 'CACSP.incluirAlterarCabecalhoNota', { nota: { cabecalho: cab } })
-    nunota = Number(cabRes?.pk?.NUNOTA?.$)
+    nunota = Number(cabRes?.pk?.NUNOTA?.$) || reaproveitar
     if (!nunota) throw new Error('o Sankhya nao devolveu o numero da nota')
     await db.from('cmd_oc_notas_sk').update({ nunota, atualizado_em: new Date().toISOString() }).eq('id', reg.id)
 
@@ -276,7 +309,8 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
           },
         })
         const n = ini?.NOTA || {}
-        const vlrunit = Number(n.VLRUNIT?.$ ?? n.PRECOBASE?.$ ?? n.VLRCUS?.$ ?? 0) || 0
+        let vlrunit = Number(n.VLRUNIT?.$ || n.PRECOBASE?.$ || n.VLRCUS?.$ || 0) || 0
+        if (vlrunit <= 0) vlrunit = await valorReferencia(Number(i.codprod), c)
         const item: Record<string, unknown> = {
           NUNOTA: v(nunota), SEQUENCIA: v(''), CODEMP: v(c.codemp), CODPROD: v(i.codprod), QTDNEG: v(qtd),
           CODVOL: v(String(n.CODVOL?.$ || 'UN')), VLRUNIT: v(vlrunit), VLRTOT: v((vlrunit * qtd).toFixed(2)), PERCDESC: v(0), VLRDESC: v(0),
