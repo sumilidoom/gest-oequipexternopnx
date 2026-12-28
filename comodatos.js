@@ -509,7 +509,7 @@ function coLigarDetalhe(o) {
           const op = document.createElement('option')
           op.value = criada
           op.textContent = criada + ' · nova'
-          s.insertBefore(op, s.options[1] || null)
+          s.options[0].after(op)
         })
         sel.value = criada
         sel.dataset.anterior = criada
