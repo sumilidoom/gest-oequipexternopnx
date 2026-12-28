@@ -323,7 +323,7 @@ async function coAbrir(id) {
   const cods = [...new Set((o.itens || []).filter((i) => i.codprod).map((i) => i.codprod))]
   const [{ data: eventos }, bens] = await Promise.all([
     sb.from('cmd_ocorrencia_eventos').select('*').eq('ocorrencia_id', o.id).order('id', { ascending: false }),
-    cods.length ? buscarTudo(() => sb.from('cmd_v_bens').select('codprod, codbem, situacao, cliente_id, cliente, confirmado, reservas').in('codprod', cods).order('codbem')) : [],
+    cods.length ? buscarTudo(() => sb.from('cmd_v_bens').select('codprod, codbem, situacao, cliente_id, cliente, confirmado, reservas, sankhya').in('codprod', cods).order('codbem')) : [],
   ])
   co.bensDaOc = bens
   const aprovada = ['PENDENTE', 'AGENDADA', 'EXECUTADA'].includes(o.status)
@@ -341,9 +341,13 @@ async function coAbrir(id) {
     if (!i.codprod) plaq = '<span class="sutil">sem produto do Sankhya</span>'
     else if (!doProd.length) plaq = '<span class="sutil">Produto sem plaqueta no Sankhya: vai por quantidade.</span>'
     else if (podePlaquetas) {
-      plaq = Array.from({ length: Number(i.qtd) }, (_, u) => `<select class="co-plaq" data-item="${i.id}">${coOpcoesPlaqueta(doProd, i, o, escolhidas[u])}</select>`).join('')
+      plaq = Array.from({ length: Number(i.qtd) }, (_, u) => `<select class="co-plaq" data-item="${i.id}" data-codprod="${i.codprod}">${coOpcoesPlaqueta(doProd, i, o, escolhidas[u])}</select>`).join('')
     } else plaq = escolhidas.length ? escolhidas.map((c) => `<span class="chip">${esc(c)}</span>`).join(' ') : '<span class="sutil">nenhuma plaqueta informada</span>'
-    const avisos = (i.bens || []).filter((b) => b.aviso).map((b) => `<div class="co-aviso">⚠ ${esc(b.codbem)}: ${esc(b.aviso)}</div>`).join('')
+    const semNoCliente = podePlaquetas && i.movimento === 'RECOLHER' && doProd.length && !doProd.some((b) => b.situacao === 'CLIENTE' && b.cliente_id === o.cliente_id)
+    const dicaNova = semNoCliente ? '<div class="co-dica">Nenhuma plaqueta deste equipamento consta neste cliente. Se ele estava lá antes do controle patrimonial, escolha <b>“+ Criar plaqueta nova”</b>.</div>' : ''
+    const novas = (i.bens || []).filter((b) => doProd.some((d) => d.codbem === b.codbem && d.sankhya === false))
+    const avisoNova = novas.length ? `<div class="co-dica">Plaqueta nova: ${novas.map((b) => esc(b.codbem)).join(', ')}. Ela é cadastrada no Sankhya quando o retorno for gerado.</div>` : ''
+    const avisos = dicaNova + avisoNova + (i.bens || []).filter((b) => b.aviso).map((b) => `<div class="co-aviso">⚠ ${esc(b.codbem)}: ${esc(b.aviso)}</div>`).join('')
     return `<div class="co-item ${i.movimento === 'ENTREGAR' ? 'ent' : 'rec'}">
       <div class="co-item-topo"><b>${i.movimento === 'ENTREGAR' ? '↗ Entregar' : '↙ Recolher'} ${num(i.qtd)} × ${esc(i.descricao)}</b>
         <span class="sutil">${i.codprod ? 'cód. ' + i.codprod : ''}${i.condicao ? ' · ' + esc(i.condicao) : ''}${i.observacao ? ' · ' + esc(i.observacao) : ''}</span></div>
@@ -391,7 +395,7 @@ async function coAbrir(id) {
     <div class="linha-botoes">${botoes.join('')}</div>
 
     <h3>Equipamentos e plaquetas</h3>
-    ${podePlaquetas ? '<p class="sutil">Escolha a plaqueta de cada unidade. As do estoque aparecem primeiro; nas que vão ser recolhidas, as que constam neste cliente.</p>' : ''}
+    ${podePlaquetas ? '<p class="sutil">Escolha a plaqueta de cada unidade. Para entregar, as do estoque aparecem primeiro. Para recolher, as que constam neste cliente, ou crie uma plaqueta nova se o equipamento estava lá antes do controle patrimonial.</p>' : ''}
     ${blocoItens}
     ${podePlaquetas && bens.length ? '<div class="linha-botoes"><button class="secundario" id="coa-salvar-plaq">Salvar plaquetas</button></div>' : ''}
 
@@ -418,18 +422,32 @@ async function coAbrir(id) {
   coLigarDetalhe(o)
 }
 
+async function coSalvarPlaquetas(o, prefixo = '') {
+  const sel = [...document.querySelectorAll('#co-gaveta-conteudo .co-plaq')].map((s) => ({ item_id: Number(s.dataset.item), codbem: s.value })).filter((x) => x.codbem && x.codbem !== '__nova__')
+  const repetidas = sel.map((x) => x.codbem).filter((c, k, a) => a.indexOf(c) !== k)
+  if (repetidas.length) return aviso('Plaqueta repetida: ' + [...new Set(repetidas)].join(', '))
+  const { data, error } = await sb.rpc('cmd_oc_definir_bens', { p_id: o.id, p: sel })
+  if (error) throw error
+  aviso((prefixo ? prefixo + ' ' : '') + ((data || []).length ? `Plaquetas salvas, com ${data.length} aviso(s): confira antes de gerar a nota.` : 'Plaquetas salvas.'), 6000)
+  co.bens = null
+  await coRecarregar(o.id)
+}
+
 function coOpcoesPlaqueta(doProd, item, o, atual) {
   const grupo = (b) => {
     if (item.movimento === 'RECOLHER') return b.situacao === 'CLIENTE' && b.cliente_id === o.cliente_id ? 0 : b.situacao === 'CLIENTE' ? 2 : 3
     return b.situacao === 'ESTOQUE' ? 0 : b.situacao === 'REFORMA' ? 1 : b.situacao === 'CLIENTE' ? 2 : 3
   }
   const nomes = item.movimento === 'RECOLHER' ? ['Neste cliente', '', 'Em outro cliente (registro do Sankhya)', 'No estoque / reforma'] : ['No estoque', 'Em reforma', 'Em cliente (registro do Sankhya)', 'Outras']
+  if (item.movimento === 'RECOLHER') nomes[3] = 'No estoque / reforma (não use para recolher)'
   const lista = doProd.filter((b) => b.situacao !== 'BAIXADO')
   let html = '<option value="">— plaqueta —</option>'
   for (let g = 0; g < 4; g++) {
     const l = lista.filter((b) => grupo(b) === g)
-    if (!l.length) continue
-    html += `<optgroup label="${nomes[g]}">${l.map((b) => `<option value="${esc(b.codbem)}" ${b.codbem === atual ? 'selected' : ''}>${esc(b.codbem)}${b.situacao === 'CLIENTE' && b.cliente_id !== o.cliente_id ? ' · ' + esc(b.cliente || '') : ''}${b.reservas > 0 && b.codbem !== atual ? ' · reservada em outra OC' : ''}</option>`).join('')}</optgroup>`
+    if (l.length) {
+      html += `<optgroup label="${nomes[g]}">${l.map((b) => `<option value="${esc(b.codbem)}" ${b.codbem === atual ? 'selected' : ''}>${esc(b.codbem)}${b.sankhya === false ? ' · nova' : ''}${b.situacao === 'CLIENTE' && b.cliente_id !== o.cliente_id ? ' · ' + esc(b.cliente || '') : ''}${b.reservas > 0 && b.codbem !== atual ? ' · reservada em outra OC' : ''}</option>`).join('')}</optgroup>`
+    }
+    if (g === 0 && item.movimento === 'RECOLHER') html += '<option value="__nova__">+ Criar plaqueta nova (equipamento sem patrimônio no cliente)</option>'
   }
   return html
 }
@@ -474,15 +492,32 @@ function coLigarDetalhe(o) {
     const t = $('coa-coment').value.trim()
     if (t) await rpc('cmd_ocorrencia_comentar', { p_id: o.id, p_texto: t })
   })
-  clique('coa-salvar-plaq', async () => {
-    const sel = [...document.querySelectorAll('.co-plaq')].map((s) => ({ item_id: Number(s.dataset.item), codbem: s.value })).filter((x) => x.codbem)
-    const repetidas = sel.map((x) => x.codbem).filter((c, k, a) => a.indexOf(c) !== k)
-    if (repetidas.length) return aviso('Plaqueta repetida: ' + [...new Set(repetidas)].join(', '))
-    const { data, error } = await sb.rpc('cmd_oc_definir_bens', { p_id: o.id, p: sel })
-    if (error) throw error
-    aviso((data || []).length ? `Plaquetas salvas, com ${data.length} aviso(s): confira antes de gerar a nota.` : 'Plaquetas salvas.', 6000)
-    await coRecarregar(o.id)
+  document.querySelectorAll('#co-gaveta-conteudo .co-plaq').forEach((sel) => {
+    sel.dataset.anterior = sel.value
+    sel.addEventListener('change', async () => {
+      if (sel.value !== '__nova__') { sel.dataset.anterior = sel.value; return }
+      const voltar = () => { sel.value = sel.dataset.anterior || '' }
+      try {
+        const codprod = Number(sel.dataset.codprod)
+        const { data: sugestao, error: e1 } = await sb.rpc('cmd_bem_proximo_codigo', { p_codprod: codprod })
+        if (e1) throw e1
+        const cod = prompt(`Nova plaqueta para o equipamento que estava em ${o.cliente} sem controle patrimonial.\n\nO sistema sugere o próximo número da sequência; altere se a plaqueta física tiver outro código:`, sugestao || '')
+        if (!cod || !cod.trim()) return voltar()
+        const { data: criada, error: e2 } = await sb.rpc('cmd_bem_novo', { p_ocorrencia_id: o.id, p_codprod: codprod, p_codbem: cod.trim().toUpperCase() })
+        if (e2) throw e2
+        document.querySelectorAll(`#co-gaveta-conteudo .co-plaq[data-item="${sel.dataset.item}"]`).forEach((s) => {
+          const op = document.createElement('option')
+          op.value = criada
+          op.textContent = criada + ' · nova'
+          s.insertBefore(op, s.options[1] || null)
+        })
+        sel.value = criada
+        sel.dataset.anterior = criada
+        await coSalvarPlaquetas(o, `Plaqueta ${criada} criada.`)
+      } catch (e) { voltar(); coErro(e) }
+    })
   })
+  clique('coa-salvar-plaq', async () => coSalvarPlaquetas(o))
   clique('coa-gerar', async () => {
     const ent = (o.itens || []).filter((i) => i.movimento === 'ENTREGAR' && i.codprod)
     const rec = (o.itens || []).filter((i) => i.movimento === 'RECOLHER' && i.codprod)
@@ -491,6 +526,8 @@ function coLigarDetalhe(o) {
     const linhas = []
     if (ent.length) linhas.push(`• Remessa em comodato (TOP 1156): ${ent.map((i) => `${num(i.qtd)} × ${i.descricao}`).join(', ')}`)
     if (rec.length) linhas.push(`• Retorno de comodato: ${rec.map((i) => `${num(i.qtd)} × ${i.descricao}`).join(', ')}`)
+    const novas = co.bensDaOc.filter((b) => b.sankhya === false && (o.itens || []).some((i) => (i.bens || []).some((x) => x.codbem === b.codbem && i.codprod === b.codprod)))
+    if (novas.length) linhas.push(`• Cadastrar no Sankhya as plaquetas novas: ${novas.map((b) => b.codbem).join(', ')}`)
     if (!confirm(`Criar no Sankhya, para ${o.cliente}:\n\n${linhas.join('\n')}\n\nA nota fica pendente no Sankhya até você clicar em "Confirmar nota".`)) return
     aviso('Criando a nota no Sankhya...', 30000)
     const r = await coFn('gerar_notas', { ocorrencia_id: o.id })
@@ -604,7 +641,7 @@ function coDesenharBens() {
     <tbody>${vis.map((b) => `<tr>
       <td><b>${esc(b.codbem)}</b></td>
       <td>${esc(b.produto)}<br><span class="sutil">cód. ${b.codprod}${b.codemp === 5 ? ' · Teresina' : ''}</span></td>
-      <td>${coTag(CO_SIT, b.situacao)}${b.reservas > 0 ? ' <span class="tag alerta">reservada</span>' : ''}</td>
+      <td>${coTag(CO_SIT, b.situacao)}${b.reservas > 0 ? ' <span class="tag alerta">reservada</span>' : ''}${b.sankhya === false ? ' <span class="tag alerta" title="Criada pelo sistema; cadastrada no Sankhya ao gerar o retorno">nova · só no sistema</span>' : ''}</td>
       <td>${b.cliente ? esc(b.cliente) + ` <span class="sutil">cód. ${b.codparc}</span>` : '—'}${b.situacao === 'CLIENTE' && !b.confirmado ? '<br><span class="sutil">pelo histórico do Sankhya</span>' : ''}</td>
       <td>${b.ultima_data ? dataBR(b.ultima_data) : '—'}${b.ultima_nunota ? ` <span class="sutil">#${b.ultima_nunota}</span>` : ''}</td>
       <td>${co.aprovador ? `${b.situacao === 'REFORMA' ? `<button class="secundario pequeno" data-liberar="${b.codprod}|${esc(b.codbem)}">Reformado: liberar</button> ` : ''}<button class="secundario pequeno" data-ajustar="${b.codprod}|${esc(b.codbem)}">Ajustar</button>` : ''}</td>

@@ -336,3 +336,4 @@ button.perigo { color: var(--bordo-claro); }
   .co-termo .co-clausula { font-size: 11.5px; }
   .co-testemunhas { margin-top: 36px !important; }
 }
+.co-dica { font-size: 12px; color: var(--texto-2); background: var(--ouro-sutil); border-radius: 8px; padding: 6px 10px; margin-top: 8px; }

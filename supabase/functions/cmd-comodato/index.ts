@@ -68,6 +68,8 @@ const v = (x: unknown) => ({ $: x == null ? '' : String(x) })
 const inteiro = (x: unknown) => { const n = Number(x); if (!Number.isInteger(n) || n < 0) throw new Falha(400, 'codigo invalido'); return n }
 const hojeBR = () => new Date().toLocaleDateString('pt-BR', { timeZone: 'America/Fortaleza' })
 const dataSk = (s: string | null) => (s ? `${s.slice(4, 8)}-${s.slice(2, 4)}-${s.slice(0, 2)}` : null) // DDMMYYYY -> ISO
+// literal SQL sem aspas nem "--" (o gateway trata "--" como comentario)
+const lit = (s: string) => `'${String(s).replace(/'/g, '').replace(/-/g, "'||CHR(45)||'")}'`
 const lotes = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n))
 
 // ───────── usuario e configuracao ─────────
@@ -110,7 +112,7 @@ async function bensSync() {
   const linhas: Record<string, any>[] = []
   for (const l of lotes(cods, 400)) {
     linhas.push(...(await q(
-      `SELECT B.CODPROD, B.CODBEM, B.DESCRBEM, B.CODEMP, B.DTBAIXA, X.TOP, X.CODPARC, X.NUNOTA, X.DT
+      `SELECT B.CODPROD, B.CODBEM, B.DESCRBEM, B.CODEMP, B.DTBAIXA, B.DTCOMPRA, X.TOP, X.CODPARC, X.NUNOTA, X.DT
          FROM TCIBEM B
          LEFT JOIN (SELECT L.CODPROD, L.CODBEM,
                            MAX(C.CODTIPOPER) KEEP (DENSE_RANK LAST ORDER BY L.DTENTRADA, L.NUNOTA) TOP,
@@ -142,7 +144,7 @@ async function bensSync() {
   const agora = new Date().toISOString()
   const reg = linhas.map((r) => {
     const chave = `${Number(r.CODPROD)}|${r.CODBEM}`
-    const base: any = { codprod: Number(r.CODPROD), codbem: String(r.CODBEM), descricao: r.DESCRBEM, codemp: Number(r.CODEMP) || null, atualizado_em: agora }
+    const base: any = { codprod: Number(r.CODPROD), codbem: String(r.CODBEM), descricao: r.DESCRBEM, codemp: Number(r.CODEMP) || null, dtcompra: dataSk(r.DTCOMPRA), sankhya: true, atualizado_em: agora }
     if (r.DTBAIXA) return { ...base, situacao: 'BAIXADO', cliente_id: null, codparc: null, confirmado: true }
     if (confirmados.has(chave)) return base
     const noCliente = Number(r.TOP) === c.topRemessa
@@ -178,6 +180,36 @@ async function statusSk(nunota: number) {
   return r[0] || null
 }
 
+// Plaqueta criada no sistema (equipamento sem patrimonio no cliente): cadastra o bem no Sankhya (Imobilizado / TCIBEM),
+// como e feito na tela de cadastro de bens: sem nota de origem, valor de aquisicao igual ao do ultimo bem do produto.
+async function cadastrarBemSankhya(b: any, codemp: number, user: string, ocId: number) {
+  const ja = await q(`SELECT COUNT(*) N FROM TCIBEM WHERE CODPROD = ${inteiro(b.codprod)} AND CODBEM = ${lit(b.codbem)}`)
+  if (!Number(ja[0]?.N)) {
+    const ref = await q(`SELECT MAX(VLRAQUISICAO) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) VLR,
+        MAX(DESCRABREV) KEEP (DENSE_RANK LAST ORDER BY DTCOMPRA NULLS FIRST) ABREV, (SELECT DESCRPROD FROM TGFPRO WHERE CODPROD = ${inteiro(b.codprod)}) PROD
+        FROM TCIBEM WHERE CODPROD = ${inteiro(b.codprod)} AND CODBEM <> '<TODOS>' AND VLRAQUISICAO > 0`)
+    const vlr = Number(ref[0]?.VLR) || 0
+    const prod = String(ref[0]?.PROD || b.descricao || '')
+    const num = (String(b.codbem).match(/(\d+)$/) || [])[1] || b.codbem
+    const descr = `${prod} - ${num}`.slice(0, 100)
+    const abrev = String(ref[0]?.ABREV || prod).slice(0, 40)
+    const hoje = hojeBR()
+    const campos: [string, unknown][] = [
+      ['CODBEM', b.codbem], ['CODPROD', b.codprod], ['CODEMP', codemp], ['DESCRBEM', descr], ['DESCRABREV', abrev],
+      ['DTCOMPRA', hoje], ['DTINICIODEP', hoje], ['VLRAQUISICAO', vlr], ['VLRDEP', vlr], ['TEMDEPRECIACAO', 'S'],
+      ['TIPOENTCIAP', 'IM'], ['NUNOTA', 0],
+    ]
+    await sk('mge', 'DatasetSP.save', {
+      entityName: 'Imobilizado', standAlone: false, fields: campos.map(([k]) => k),
+      records: [{ values: Object.fromEntries(campos.map(([, v], i) => [String(i), String(v)])) }],
+    })
+    const conf = await q(`SELECT COUNT(*) N FROM TCIBEM WHERE CODPROD = ${inteiro(b.codprod)} AND CODBEM = ${lit(b.codbem)}`)
+    if (!Number(conf[0]?.N)) throw new Error(`a plaqueta ${b.codbem} nao foi cadastrada no Sankhya`)
+  }
+  await db.from('cmd_bens').update({ sankhya: true, atualizado_em: new Date().toISOString() }).eq('codprod', b.codprod).eq('codbem', b.codbem)
+  await evento(ocId, 'PLAQUETA_SANKHYA', `Plaqueta ${b.codbem} cadastrada no Sankhya (imobilizado)`, user)
+}
+
 async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnType<typeof config>>, user: string) {
   const itens = (oc.itens || []).filter((i: any) => i.movimento === (mov === 'REMESSA' ? 'ENTREGAR' : 'RECOLHER'))
   if (!itens.length) return null
@@ -201,6 +233,14 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
   let nunota: number | null = null
   const linhas: any[] = []
   try {
+    // plaquetas novas (so no sistema) precisam existir no Sankhya antes de entrar na nota
+    const plaqs = itens.flatMap((i: any) => (i.bens || []).map((b: any) => ({ codprod: Number(i.codprod), codbem: b.codbem })))
+    if (plaqs.length) {
+      const { data: soSistema } = await db.from('cmd_bens').select('codprod, codbem, descricao').eq('sankhya', false).in('codbem', plaqs.map((p: any) => p.codbem))
+      for (const b of (soSistema || []).filter((x: any) => plaqs.some((p: any) => p.codprod === Number(x.codprod) && p.codbem === x.codbem))) {
+        await cadastrarBemSankhya(b, c.codemp, user, oc.id)
+      }
+    }
     const t = await infoTop(top)
     const sug = await sk('mgecom', 'CACSP.sugerirConfiguracoesParceiro', {
       nota: { CODPARC: String(oc.codparc), TIPMOV: t.TIPMOV, CODTIPOPER: String(top), DHTIPOPER: t.DH, NUFOP: '', ISSRETIDO: 'N' },
