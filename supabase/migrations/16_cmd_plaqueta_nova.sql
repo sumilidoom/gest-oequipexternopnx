@@ -115,5 +115,28 @@ revoke all on public.cmd_v_bens from anon;
 
 -- (16b) data de cadastro no Sankhya e sequencia pela plaqueta mais recente do produto
 alter table public.cmd_bens add column if not exists dtcompra date;
--- cmd_bem_proximo_codigo foi redefinida: prefixo e largura da plaqueta com dtcompra mais recente do produto
--- (codigos PREFIXO-NNNNN com ate 5 digitos); numero = maior ja usado com o prefixo + 1. Ver migration aplicada 16b_cmd_plaqueta_nova_sequencia.
+create or replace function public.cmd_bem_proximo_codigo(p_codprod integer)
+returns text language plpgsql stable security definer set search_path = public as $$
+declare v_prefixo text; v_larg int; v_max bigint; v_cod text; v_n bigint;
+begin
+  if not public.cmd_tem_acesso() then raise exception 'sem acesso aos comodatos'; end if;
+  select regexp_replace(codbem, '[0-9]+$', ''), length(substring(codbem from '([0-9]+)$'))
+    into v_prefixo, v_larg
+    from public.cmd_bens
+   where codprod = p_codprod and codbem ~ '^[A-Z]+[A-Z0-9]*-[0-9]{1,5}$'
+   order by dtcompra desc nulls last, substring(codbem from '([0-9]+)$')::int desc
+   limit 1;
+  if v_prefixo is null then
+    v_prefixo := coalesce(upper(regexp_replace(left((select descricao from public.cmd_produtos where codprod = p_codprod), 6), '[^A-Za-z0-9]', '', 'g')), 'BEM') || '-';
+  end if;
+  select max(substring(codbem from '([0-9]+)$')::bigint) into v_max
+    from public.cmd_bens where regexp_replace(codbem, '[0-9]+$', '') = v_prefixo and codbem ~ '-[0-9]{1,5}$';
+  v_n := coalesce(v_max, 0) + 1;
+  v_larg := greatest(coalesce(v_larg, 4), 4, length(v_n::text));
+  loop
+    v_cod := v_prefixo || lpad(v_n::text, v_larg, '0');
+    exit when not exists (select 1 from public.cmd_bens where codbem = v_cod);
+    v_n := v_n + 1;
+  end loop;
+  return v_cod;
+end $$;
