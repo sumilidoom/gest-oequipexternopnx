@@ -224,6 +224,30 @@ async function valorReferencia(codprod: number, c: any): Promise<number> {
   return vlr
 }
 
+// Remessas (TOP de remessa) no Sankhya que podem ser a NF-e referenciada do retorno:
+// as que levaram as plaquetas recolhidas e, como pista, as que levaram os mesmos equipamentos para o cliente.
+async function chavesRemessa(oc: any, c: any) {
+  const rec = (oc.itens || []).filter((i: any) => i.movimento === 'RECOLHER' && i.codprod)
+  const pares = rec.flatMap((i: any) => (i.bens || []).map((b: any) => `(L.CODPROD = ${inteiro(i.codprod)} AND L.CODBEM = ${lit(b.codbem)})`))
+  const cods = [...new Set(rec.map((i: any) => inteiro(i.codprod)))]
+  const porPlaqueta = pares.length ? await q(`SELECT C.CHAVENFE, C.NUMNOTA, C.NUNOTA, TO_CHAR(C.DTNEG,'DD/MM/YYYY') DT, COUNT(*) QTD,
+        LISTAGG(L.CODBEM, ', ') WITHIN GROUP (ORDER BY L.CODBEM) BENS
+      FROM TCILOC L JOIN TGFCAB C ON C.NUNOTA = L.NUNOTA
+      WHERE C.CODTIPOPER = ${inteiro(c.topRemessa)} AND C.STATUSNOTA = 'L' AND C.CHAVENFE IS NOT NULL AND C.CODPARC = ${inteiro(oc.codparc)}
+        AND (${pares.join(' OR ')})
+      GROUP BY C.CHAVENFE, C.NUMNOTA, C.NUNOTA, C.DTNEG ORDER BY C.DTNEG DESC`) : []
+  const porProduto = cods.length ? await q(`SELECT * FROM (SELECT C.CHAVENFE, C.NUMNOTA, C.NUNOTA, TO_CHAR(C.DTNEG,'DD/MM/YYYY') DT, SUM(I.QTDNEG) QTD,
+        LISTAGG(I.CODPROD, ', ') WITHIN GROUP (ORDER BY I.CODPROD) PRODS
+      FROM TGFITE I JOIN TGFCAB C ON C.NUNOTA = I.NUNOTA
+      WHERE C.CODTIPOPER = ${inteiro(c.topRemessa)} AND C.STATUSNOTA = 'L' AND C.CHAVENFE IS NOT NULL AND C.CODPARC = ${inteiro(oc.codparc)}
+        AND I.CODPROD IN (${cods.join(',')})
+      GROUP BY C.CHAVENFE, C.NUMNOTA, C.NUNOTA, C.DTNEG ORDER BY C.DTNEG DESC) WHERE ROWNUM <= 20`) : []
+  return {
+    por_plaqueta: porPlaqueta.map((r) => ({ chave: String(r.CHAVENFE), numnota: r.NUMNOTA, nunota: r.NUNOTA, data: r.DT, qtd: Number(r.QTD), detalhe: r.BENS })),
+    por_produto: porProduto.map((r) => ({ chave: String(r.CHAVENFE), numnota: r.NUMNOTA, nunota: r.NUNOTA, data: r.DT, qtd: Number(r.QTD), detalhe: r.PRODS })),
+  }
+}
+
 async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnType<typeof config>>, user: string) {
   const itens = (oc.itens || []).filter((i: any) => i.movimento === (mov === 'REMESSA' ? 'ENTREGAR' : 'RECOLHER'))
   if (!itens.length) return null
@@ -237,6 +261,25 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
   for (const i of itens) {
     if (temBem.has(Number(i.codprod)) && (i.bens || []).length !== Number(i.qtd)) {
       throw new Falha(400, `informe as ${i.qtd} plaqueta(s) de "${i.descricao}" (informadas: ${(i.bens || []).length})`)
+    }
+  }
+
+  // retorno: NF-e de remessa referenciada (informada na ocorrencia, ou a unica remessa das plaquetas no Sankhya)
+  let chaveRef: string | null = null
+  if (mov === 'RETORNO') {
+    chaveRef = oc.chave_nfe_ref || null
+    if (!chaveRef) {
+      const ch = await chavesRemessa(oc, c)
+      const unicas = [...new Set(ch.por_plaqueta.map((x: any) => x.chave))]
+      if (unicas.length === 1) {
+        chaveRef = unicas[0] as string
+        await db.from('cmd_ocorrencias').update({ chave_nfe_ref: chaveRef }).eq('id', oc.id)
+        await evento(oc.id, 'CHAVE_REF', `Chave da NF-e de remessa referenciada encontrada no Sankhya: ${chaveRef}`, user)
+      } else {
+        throw new Falha(400, unicas.length > 1
+          ? 'as plaquetas recolhidas sairam em remessas diferentes: escolha a NF-e de remessa referenciada na ocorrencia'
+          : 'nenhuma remessa destas plaquetas foi encontrada no Sankhya: informe na ocorrencia a chave da NF-e de remessa referenciada')
+      }
     }
   }
 
@@ -255,7 +298,7 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
   }
 
   const { data: reg, error: eReg } = await db.from('cmd_oc_notas_sk')
-    .insert({ ocorrencia_id: oc.id, movimento: mov, codtipoper: top, status: 'GERANDO', criado_por: user }).select('id').single()
+    .insert({ ocorrencia_id: oc.id, movimento: mov, codtipoper: top, status: 'GERANDO', criado_por: user, chave_ref: chaveRef }).select('id').single()
   if (eReg) throw new Falha(409, /duplicate|unique/i.test(eReg.message) ? `ja existe ${mov.toLowerCase()} gerada para esta ocorrencia` : eReg.message)
 
   let nunota: number | null = null
@@ -292,6 +335,7 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
       ISSRETIDO: v('N'), OBSERVACAO: v(obs.toUpperCase().slice(0, 3000)),
     }
     if (cfgParc.DHALTER) cab.DHTIPVENDA = v(cfgParc.DHALTER)
+    if (chaveRef) cab.CHAVENFEREF = v(chaveRef)
     const cabRes = await sk('mgecom', 'CACSP.incluirAlterarCabecalhoNota', { nota: { cabecalho: cab } })
     nunota = Number(cabRes?.pk?.NUNOTA?.$) || reaproveitar
     if (!nunota) throw new Error('o Sankhya nao devolveu o numero da nota')
@@ -393,6 +437,13 @@ Deno.serve(async (req) => {
     const user = await usuario(req)
     if (!user) return J({ ok: false, error: 'nao autorizado' }, 401)
     const c = await config()
+
+    if (acao === 'chaves_ref') {
+      const { data: oc } = await db.from('cmd_v_ocorrencias').select('*').eq('id', inteiro(corpo.ocorrencia_id)).maybeSingle()
+      if (!oc) throw new Falha(404, 'ocorrencia nao encontrada')
+      if (!oc.codparc) throw new Falha(400, 'o cliente nao esta ligado a um parceiro do Sankhya')
+      return J({ ok: true, ...(await chavesRemessa(oc, c)) })
+    }
     if (!c.aprovadores.includes(user.toUpperCase())) return J({ ok: false, error: 'so os aprovadores de comodato podem gerar e confirmar notas' }, 403)
 
     if (acao === 'gerar_notas') {

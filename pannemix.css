@@ -337,3 +337,6 @@ button.perigo { color: var(--bordo-claro); }
   .co-testemunhas { margin-top: 36px !important; }
 }
 .co-dica { font-size: 12px; color: var(--texto-2); background: var(--ouro-sutil); border-radius: 8px; padding: 6px 10px; margin-top: 8px; }
+.co-chave { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; letter-spacing: .02em; word-break: break-all; }
+.co-chave-input { flex: 1; min-width: 280px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.co-chave-op { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--linha); border-radius: 10px; padding: 8px 12px; margin-bottom: 6px; background: var(--card); font-size: 13px; }

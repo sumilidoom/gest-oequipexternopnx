@@ -360,6 +360,7 @@ async function coAbrir(id) {
         ${n.nunota ? `<span class="sutil">nº único ${n.nunota}</span>` : ''} ${n.numnota ? `<b>NF ${n.numnota}</b>` : ''}
         ${n.statusnfe ? `<span class="sutil">NF-e: ${n.statusnfe === 'A' ? 'autorizada' : esc(n.statusnfe)}</span>` : ''}</div>
       ${(n.itens || []).length ? `<div class="sutil">${n.itens.map((x) => `${num(x.qtd)} × ${esc(x.descricao)}${x.codbem ? ' [' + esc(x.codbem) + ']' : ''}`).join(' · ')}</div>` : ''}
+      ${n.chave_ref ? `<div class="sutil">NF-e referenciada: <span class="co-chave">${esc(n.chave_ref)}</span></div>` : ''}
       ${n.erro ? `<div class="co-aviso">⚠ ${esc(n.erro)}</div>` : ''}
       ${n.confirmado_por ? `<div class="sutil">Confirmada por ${esc(n.confirmado_por)} em ${coQuando(n.confirmado_em)}</div>` : ''}
       <div class="linha-botoes">
@@ -367,6 +368,17 @@ async function coAbrir(id) {
         ${n.nunota && ['PENDENTE', 'CONFIRMADA'].includes(n.status) ? `<button class="secundario" data-atualizar="${n.id}">Reler no Sankhya</button>` : ''}
       </div>
     </div>`).join('') || '<p class="sutil">Nenhuma nota gerada ainda.</p>'
+
+  const temRecolher = (o.itens || []).some((i) => i.movimento === 'RECOLHER' && i.codprod)
+  const retornoAtivo = notasAtivas.find((n) => n.movimento === 'RETORNO')
+  const blocoChave = !temRecolher || ['SOLICITADA', 'REPROVADA', 'CANCELADA'].includes(o.status) ? '' : retornoAtivo
+    ? `<h3>NF-e de remessa referenciada</h3><p>Chave usada no retorno: <span class="co-chave">${esc(retornoAtivo.chave_ref || o.chave_nfe_ref || 'não informada')}</span></p>`
+    : `<h3>NF-e de remessa referenciada</h3>
+      <p class="sutil">O retorno referencia a NF-e da remessa que levou os equipamentos ao cliente. Ao gerar o retorno, o sistema procura no Sankhya a remessa das plaquetas recolhidas.
+        Se não houver (comodato do sistema antigo), informe a chave aqui.</p>
+      <div class="linha-botoes"><input id="coa-chave" inputmode="numeric" maxlength="60" placeholder="Chave da NF-e de remessa (44 dígitos)" value="${esc(o.chave_nfe_ref || '')}" class="co-chave-input">
+        <button class="secundario" id="coa-chave-salvar">Salvar chave</button><button class="secundario" id="coa-chave-buscar">Procurar no Sankhya</button></div>
+      <div id="coa-chave-res"></div>`
 
   const anexos = (o.anexos || []).map((a) => `<li><a href="#" data-anexo="${esc(a.path)}">${esc({ TERMO: 'Termo assinado', CANHOTO: 'Canhoto', FOTO: 'Foto', OUTRO: 'Arquivo' }[a.tipo] || a.tipo)}: ${esc(a.nome)}</a> <span class="sutil">${esc(a.criado_por || '')} · ${coQuando(a.criado_em)}</span></li>`).join('')
 
@@ -398,6 +410,8 @@ async function coAbrir(id) {
     ${podePlaquetas ? '<p class="sutil">Escolha a plaqueta de cada unidade. Para entregar, as do estoque aparecem primeiro. Para recolher, as que constam neste cliente, ou crie uma plaqueta nova se o equipamento estava lá antes do controle patrimonial.</p>' : ''}
     ${blocoItens}
     ${podePlaquetas && bens.length ? '<div class="linha-botoes"><button class="secundario" id="coa-salvar-plaq">Salvar plaquetas</button></div>' : ''}
+
+    ${blocoChave}
 
     <h3>Notas no Sankhya</h3>
     ${blocoNotas}
@@ -518,6 +532,26 @@ function coLigarDetalhe(o) {
     })
   })
   clique('coa-salvar-plaq', async () => coSalvarPlaquetas(o))
+  const salvarChave = async (valor) => {
+    const dig = String(valor || '').replace(/\D/g, '')
+    if (dig && dig.length !== 44) return aviso('A chave da NF-e tem 44 dígitos (informados: ' + dig.length + ').')
+    await rpc('cmd_oc_chave_ref', { p_id: o.id, p_chave: dig || null }, dig ? 'Chave da NF-e referenciada salva.' : 'Chave removida.')
+  }
+  clique('coa-chave-salvar', async () => salvarChave($('coa-chave').value))
+  clique('coa-chave-buscar', async () => {
+    $('coa-chave-res').innerHTML = '<p class="sutil">Procurando no Sankhya...</p>'
+    const r = await coFn('chaves_ref', { ocorrencia_id: o.id })
+    const lista = (titulo, l, rotulo) => l.length ? `<p class="sutil" style="margin-bottom:4px">${titulo}</p>` + l.map((x) =>
+      `<div class="co-chave-op"><div><b>NF ${esc(x.numnota)}</b> de ${esc(x.data)} · ${rotulo}: ${esc(x.detalhe)}<br><span class="co-chave">${esc(x.chave)}</span></div>
+        <button class="secundario pequeno" data-usar-chave="${esc(x.chave)}">Usar esta</button></div>`).join('') : ''
+    const html = lista('Remessas que levaram as plaquetas recolhidas:', r.por_plaqueta, 'plaquetas') +
+      lista('Remessas destes equipamentos para o cliente (confira se é a certa):', r.por_produto.filter((x) => !r.por_plaqueta.some((y) => y.chave === x.chave)), 'produtos')
+    $('coa-chave-res').innerHTML = html || '<p class="co-aviso">Nenhuma remessa deste cliente com esses equipamentos no Sankhya. Informe a chave da NF-e do sistema antigo.</p>'
+    document.querySelectorAll('#coa-chave-res [data-usar-chave]').forEach((b) => b.addEventListener('click', async () => {
+      b.disabled = true
+      try { await salvarChave(b.dataset.usarChave) } catch (e) { coErro(e) } finally { b.disabled = false }
+    }))
+  })
   clique('coa-gerar', async () => {
     const ent = (o.itens || []).filter((i) => i.movimento === 'ENTREGAR' && i.codprod)
     const rec = (o.itens || []).filter((i) => i.movimento === 'RECOLHER' && i.codprod)
