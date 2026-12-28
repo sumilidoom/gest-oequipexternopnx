@@ -292,3 +292,6 @@ tr.ut-salvo td { background: var(--verde-sutil, rgba(90,160,90,.18)); }
 .gaveta .ut-linha-ctl input.ut-num.pequeno { width: 64px; }
 #ut-tabela-produtos select { width: 210px; }
 #ut-tabela-produtos td:nth-child(2) { min-width: 180px; }
+.ut-busca-prod { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--linha); }
+.ut-busca-prod input { width: 100%; }
+.ut-busca-prod .ut-resultados { margin: 8px 0; }

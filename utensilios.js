@@ -89,7 +89,7 @@ document.querySelectorAll('#ut-subabas button').forEach((b) => b.addEventListene
   document.querySelectorAll('#ut-subabas button').forEach((x) => x.classList.toggle('ativa', x === b))
   document.querySelectorAll('.ut-sub').forEach((s) => s.classList.add('oculto'))
   $('ut-' + b.dataset.ut).classList.remove('oculto')
-  if (b.dataset.ut === 'cadastro' && !ut.produtos) utCarregarProdutos()
+  if (b.dataset.ut === 'cadastro') { if (ut.produtos) utDesenharProdutos(); else utCarregarProdutos() }
 }))
 document.querySelector('.menu button[data-aba="utensilios"]').addEventListener('click', () => { if (!ut.carregado) utCarregar() })
 
@@ -263,7 +263,7 @@ function utOpcoesItens(sel) {
     grupos.get(g).push(i)
   }
   return '<option value="">— escolha o utensílio —</option>' + [...grupos.entries()].map(([g, is]) =>
-    `<optgroup label="${esc(g)}">${is.map((i) => `<option value="${i.id}" ${Number(sel) === i.id ? 'selected' : ''}>${esc(i.nome)}</option>`).join('')}</optgroup>`).join('')
+    `<optgroup label="${esc(g)}">${is.map((i) => `<option value="${i.id}" ${Number(sel) === i.id ? 'selected' : ''}>${i.codprod ? i.codprod + ' · ' : ''}${esc(i.nome)}</option>`).join('')}</optgroup>`).join('')
 }
 
 async function utAbrirRecibo(id) {
@@ -379,10 +379,15 @@ function utDesenharItensConf() {
       <input data-c="descricao" value="${esc(i.descricao)}" title="Como está no recibo">
       <div class="ut-linha-ctl">
         <label>Qtd.<input data-c="qtd" type="number" min="0" step="any" value="${i.qtd}" class="ut-num"></label>
-        <label class="ut-cresce">Utensílio do cadastro<div class="ut-item-sel"><select data-c="item">${utOpcoesItens(i.item_id)}</select>
-          <button class="secundario pequeno" data-novo="${k}" title="Criar um utensílio novo com este nome">+ novo</button></div></label>
+        <label class="ut-cresce">Utensílio<div class="ut-item-sel"><select data-c="item">${utOpcoesItens(i.item_id)}</select>
+          <button class="secundario pequeno" data-buscar="${k}" title="Escolher outro produto do Sankhya">Buscar no Sankhya</button></div></label>
         <label title="Quantas unidades do utensílio cada item do recibo representa (ex.: 1 par = 2)">Fator<input data-c="fator" type="number" min="0" step="any" value="${i.fator || 1}" class="ut-num pequeno"></label>
         <label class="ut-ignorar" title="Não entra no saldo (ex.: equipamento, item que não é utensílio)"><input data-c="ignorar" type="checkbox" ${i.ignorar ? 'checked' : ''}> Ignorar</label>
+      </div>
+      <div class="ut-busca-prod oculto" data-busca="${k}">
+        <input type="search" placeholder="Código ou descrição do produto no Sankhya...">
+        <div class="ut-resultados"></div>
+        <button class="secundario pequeno" data-novo="${k}">Não existe no Sankhya: criar utensílio com este nome</button>
       </div>
     </div>`).join('')
   document.querySelectorAll('#utc-itens select, #utc-itens input[type=checkbox]').forEach((el) => el.addEventListener('change', () => {
@@ -395,6 +400,48 @@ function utDesenharItensConf() {
     utLerItensConf()
     utFormNovoItem(Number(b.dataset.novo))
   }))
+  document.querySelectorAll('#utc-itens [data-buscar]').forEach((b) => b.addEventListener('click', async (ev) => {
+    ev.preventDefault()
+    const k = Number(b.dataset.buscar)
+    const box = document.querySelector(`#utc-itens [data-busca="${k}"]`)
+    box.classList.toggle('oculto')
+    if (box.classList.contains('oculto')) return
+    if (!ut.produtos) await utCarregarProdutos(false)
+    const inp = box.querySelector('input')
+    const res = box.querySelector('.ut-resultados')
+    const desenhar = () => {
+      const termo = inp.value.trim().toUpperCase()
+      const palavras = termo.split(/\s+/).filter(Boolean)
+      const lista = ut.produtos.filter((p) => !p.ignorar && (String(p.codprod) === termo ||
+        (palavras.length && palavras.every((w) => String(p.descrprod).toUpperCase().includes(w))))).slice(0, 12)
+      res.innerHTML = lista.map((p) => `<button class="secundario" data-cod="${p.codprod}">${p.codprod} · ${esc(p.descrprod)}${p.item_id ? '' : ' <span class="sutil">(novo utensílio)</span>'}</button>`).join('')
+        || (termo ? '<span class="sutil">Nada encontrado no Sankhya.</span>' : '')
+      res.querySelectorAll('[data-cod]').forEach((bt) => bt.addEventListener('click', async () => {
+        const { data, error } = await sb.rpc('cmd_ut_item_do_produto', { p_codprod: Number(bt.dataset.cod) })
+        if (error) return utErro(error)
+        await utRecarregarItens()
+        utLerItensConf()
+        utConf.itens[k].item_id = data
+        utConf.itens[k].ignorar = false
+        utDesenharItensConf()
+      }))
+    }
+    inp.value = utNomeSugerido(utConf.itens[k].descricao).split(' ').slice(0, 2).join(' ')
+    inp.addEventListener('input', desenhar)
+    desenhar()
+    inp.focus()
+  }))
+}
+
+async function utRecarregarItens() {
+  const [itens, prods] = await Promise.all([
+    buscarTudo(() => sb.from('cmd_v_ut_itens').select('*').order('categoria_ordem').order('nome')),
+    ut.produtos ? buscarTudo(() => sb.from('cmd_ut_sk_produtos').select('codprod, descrprod, codvol, codgrupoprod, usoprod, item_id, fator, ignorar').order('descrprod')) : null,
+  ])
+  ut.itens = itens
+  if (prods) ut.produtos = prods
+  utDesenharItens()
+  if (ut.produtos && !$('ut-cadastro').classList.contains('oculto')) utDesenharProdutos()
 }
 
 // Sugere um nome limpo para o utensilio a partir do texto do recibo.
@@ -403,7 +450,7 @@ const utNomeSugerido = (t) => String(t || '').toUpperCase().replace(/^[-\s\d]*(U
 function utFormNovoItem(k) {
   const box = $('utc-novo-item')
   box.classList.remove('oculto')
-  box.innerHTML = `<b>Novo utensílio</b>
+  box.innerHTML = `<b>Utensílio que não existe no Sankhya</b>
     <div class="ut-campos">
       <label>Nome <input id="utn-nome" value="${esc(utNomeSugerido(utConf.itens[k].descricao))}"></label>
       <label>Categoria <select id="utn-cat">${ut.categorias.map((c) => `<option value="${c.id}">${esc(c.nome)}</option>`).join('')}</select></label>
@@ -727,7 +774,7 @@ function utDesenharEstoque() {
     <tbody>${lista.map((e) => `<tr class="${e.estoque < 0 ? 'negativo' : ''}"><td>${esc(e.item)}</td><td>${esc(e.categoria || '—')}</td>
       <td class="n">${num(e.compras)}</td><td class="n">${num(e.ajustes)}</td><td class="n">${num(e.enviado)}</td><td class="n">${num(e.devolvido)}</td>
       <td class="n"><b>${num(e.estoque)}</b></td><td class="n">${num(e.nas_lojas)}</td></tr>`).join('')
-      || '<tr><td colspan="8" class="sutil">Cadastre os utensílios na aba Cadastro e vínculo.</td></tr>'}</tbody>`
+      || '<tr><td colspan="8" class="sutil">Marque os utensílios na aba Utensílios.</td></tr>'}</tbody>`
 }
 $('ut-busca-estoque').addEventListener('input', utDesenharEstoque)
 
@@ -765,12 +812,13 @@ $('ut-novo-ajuste').addEventListener('click', () => {
 // ---------- CADASTRO E VINCULO ----------
 function utDesenharItens() {
   const termo = $('ut-busca-itens').value.trim().toUpperCase()
-  const lista = ut.itens.filter((i) => !termo || i.nome.includes(termo) || String(i.categoria).toUpperCase().includes(termo))
+  const lista = ut.itens.filter((i) => !termo || i.nome.includes(termo) || String(i.categoria).toUpperCase().includes(termo) || String(i.codprod) === termo)
   $('ut-tabela-itens').innerHTML = `
-    <thead><tr><th>Utensílio</th><th>Categoria</th><th>Un.</th><th>Produtos do Sankhya</th></tr></thead>
-    <tbody>${lista.map((i) => `<tr data-item="${i.id}" class="clicavel ${i.ativo ? '' : 'ut-cancelada'}"><td><b>${esc(i.nome)}</b></td><td>${esc(i.categoria || '—')}</td>
-      <td>${esc(i.unidade)}</td><td>${(i.produtos_sankhya || []).map((p) => `<span class="ut-chip" title="${esc(p.descrprod)}">${p.codprod}${Number(p.fator) !== 1 ? ' ×' + num(p.fator) : ''}</span>`).join(' ') || '<span class="sutil">—</span>'}</td></tr>`).join('')
-      || '<tr><td colspan="4" class="sutil">Nenhum utensílio cadastrado. Crie aqui ou direto na conferência dos recibos.</td></tr>'}</tbody>`
+    <thead><tr><th>Cód. Sankhya</th><th>Utensílio</th><th>Categoria</th><th>Un.</th></tr></thead>
+    <tbody>${lista.map((i) => `<tr data-item="${i.id}" class="clicavel ${i.ativo ? '' : 'ut-cancelada'}">
+      <td>${i.codprod || (i.produtos_sankhya || []).map((p) => p.codprod).join(', ') || '<span class="ut-chip" title="Não existe no Sankhya">sem código</span>'}</td>
+      <td><b>${esc(i.nome)}</b></td><td>${esc(i.categoria || '—')}</td><td>${esc(i.unidade)}</td></tr>`).join('')
+      || '<tr><td colspan="4" class="sutil">Nenhum utensílio. Marque os produtos do Sankhya ao lado.</td></tr>'}</tbody>`
   document.querySelectorAll('#ut-tabela-itens tr[data-item]').forEach((tr) => tr.addEventListener('click', () => utEditarItem(Number(tr.dataset.item))))
 }
 $('ut-busca-itens').addEventListener('input', utDesenharItens)
@@ -787,7 +835,7 @@ function utEditarItem(id) {
     </div>
     <label>Observação <input id="uti-obs" value="${esc(i.observacao || '')}"></label>
     <label class="check"><input type="checkbox" id="uti-ativo" ${i.ativo ? 'checked' : ''}> Ativo</label>
-    ${id ? `<h3>Produtos do Sankhya ligados</h3><p class="sutil">${(i.produtos_sankhya || []).map((p) => `${p.codprod} · ${esc(p.descrprod)}${Number(p.fator) !== 1 ? ' (fator ' + num(p.fator) + ')' : ''}`).join('<br>') || 'Nenhum. Ligue na lista "Produtos do Sankhya".'}</p>` : ''}
+    ${id ? `<p class="sutil">${(i.produtos_sankhya || []).length ? 'Produto do Sankhya: ' + (i.produtos_sankhya || []).map((p) => `${p.codprod} · ${esc(p.descrprod)}`).join('<br>') : 'Não existe no Sankhya.'}</p>` : '<p class="sutil">Use só para utensílios que não existem no Sankhya. Os que existem, marque na lista de produtos do Sankhya.</p>'}
     <div class="linha-botoes ut-acoes"><button id="uti-salvar">Salvar</button></div>`)
   $('uti-salvar').addEventListener('click', async () => {
     const { error } = await sb.rpc('cmd_ut_item_salvar', { p: { id, nome: $('uti-nome').value, categoria_id: $('uti-cat').value, unidade: $('uti-un').value, observacao: $('uti-obs').value, ativo: $('uti-ativo').checked } })
@@ -800,49 +848,41 @@ function utEditarItem(id) {
   })
 }
 
-async function utCarregarProdutos() {
-  $('ut-tabela-produtos').innerHTML = '<tbody><tr><td class="sutil">Carregando produtos do Sankhya...</td></tr></tbody>'
+async function utCarregarProdutos(desenhar = true) {
+  if (desenhar) $('ut-tabela-produtos').innerHTML = '<tbody><tr><td class="sutil">Carregando produtos do Sankhya...</td></tr></tbody>'
   try {
     ut.produtos = await buscarTudo(() => sb.from('cmd_ut_sk_produtos').select('codprod, descrprod, codvol, codgrupoprod, usoprod, item_id, fator, ignorar').order('descrprod'))
-    utDesenharProdutos()
+    if (desenhar) utDesenharProdutos()
   } catch (e) { utErro(e) }
 }
 
 function utDesenharProdutos() {
   const termo = $('ut-busca-produtos').value.trim().toUpperCase()
   const filtro = $('ut-filtro-produtos').value
+  const palavras = termo.split(/\s+/).filter(Boolean)
   const lista = ut.produtos.filter((p) => {
-    if (termo && !String(p.descrprod).toUpperCase().includes(termo) && String(p.codprod) !== termo) return false
-    if (filtro === 'vinculados') return !!p.item_id
-    if (filtro === 'sem') return !p.item_id && !p.ignorar
-    if (filtro === 'ignorados') return p.ignorar
-    if (filtro === 'sugestao') return !p.item_id && !p.ignorar && UT_PALAVRAS.test(' ' + String(p.descrprod).toUpperCase() + ' ')
+    if (termo && String(p.codprod) !== termo && !palavras.every((w) => String(p.descrprod).toUpperCase().includes(w))) return false
+    if (filtro === 'marcados') return !!p.item_id
+    if (filtro === 'sugestao') return !p.item_id && UT_PALAVRAS.test(' ' + String(p.descrprod).toUpperCase() + ' ')
     return true
   })
-  $('ut-qtd-produtos').textContent = `${num(ut.produtos.filter((p) => p.item_id).length)} vinculados de ${num(ut.produtos.length)}`
+  $('ut-qtd-produtos').textContent = `${num(ut.produtos.filter((p) => p.item_id).length)} marcados como utensílio`
   $('ut-tabela-produtos').innerHTML = `
-    <thead><tr><th>Cód.</th><th>Descrição no Sankhya</th><th>Un.</th><th>Utensílio</th><th class="n">Fator</th><th>Ignorar</th></tr></thead>
+    <thead><tr><th>Cód.</th><th>Descrição no Sankhya</th><th>Un.</th><th class="centro">É utensílio</th></tr></thead>
     <tbody>${lista.slice(0, 300).map((p) => `<tr data-cod="${p.codprod}"><td>${p.codprod}</td><td>${esc(p.descrprod)}</td><td>${esc(p.codvol || '')}</td>
-      <td><select data-c="item">${utOpcoesItens(p.item_id)}</select></td>
-      <td><input data-c="fator" type="number" min="0" step="any" value="${p.fator}" class="ut-num pequeno"></td>
-      <td class="centro"><input data-c="ignorar" type="checkbox" ${p.ignorar ? 'checked' : ''}></td></tr>`).join('')
-      || '<tr><td colspan="6" class="sutil">Nenhum produto nesse filtro.</td></tr>'}
-    ${lista.length > 300 ? `<tr><td colspan="6" class="sutil">Mostrando 300 de ${num(lista.length)}. Refine a busca.</td></tr>` : ''}</tbody>`
-  document.querySelectorAll('#ut-tabela-produtos tr[data-cod]').forEach((tr) => {
-    const salvar = async () => {
-      const cod = Number(tr.dataset.cod)
-      const item = Number(tr.querySelector('[data-c=item]').value) || null
-      const fator = Number(tr.querySelector('[data-c=fator]').value) || 1
-      const ignorar = tr.querySelector('[data-c=ignorar]').checked
-      const { error } = await sb.rpc('cmd_ut_produto_vincular', { p_codprod: cod, p_item_id: item, p_fator: fator, p_ignorar: ignorar })
-      if (error) return utErro(error)
-      Object.assign(ut.produtos.find((p) => p.codprod === cod), { item_id: ignorar ? null : item, fator, ignorar })
-      tr.classList.add('ut-salvo')
-      setTimeout(() => tr.classList.remove('ut-salvo'), 900)
-      ut.itens = await buscarTudo(() => sb.from('cmd_v_ut_itens').select('*').order('categoria_ordem').order('nome'))
-      utDesenharItens()
-    }
-    tr.querySelectorAll('select, input').forEach((el) => el.addEventListener('change', salvar))
-  })
+      <td class="centro"><input type="checkbox" ${p.item_id ? 'checked' : ''}></td></tr>`).join('')
+      || '<tr><td colspan="4" class="sutil">Nenhum produto nesse filtro.</td></tr>'}
+    ${lista.length > 300 ? `<tr><td colspan="4" class="sutil">Mostrando 300 de ${num(lista.length)}. Refine a busca.</td></tr>` : ''}</tbody>`
+  document.querySelectorAll('#ut-tabela-produtos tr[data-cod] input').forEach((cb) => cb.addEventListener('change', async () => {
+    const tr = cb.closest('tr')
+    const cod = Number(tr.dataset.cod)
+    const { error } = cb.checked
+      ? await sb.rpc('cmd_ut_item_do_produto', { p_codprod: cod })
+      : await sb.rpc('cmd_ut_produto_desmarcar', { p_codprod: cod })
+    if (error) { cb.checked = !cb.checked; return utErro(error) }
+    tr.classList.add('ut-salvo')
+    setTimeout(() => tr.classList.remove('ut-salvo'), 900)
+    await utRecarregarItens()
+  }))
 }
 ;['ut-busca-produtos', 'ut-filtro-produtos'].forEach((id) => $(id).addEventListener('input', utDesenharProdutos))

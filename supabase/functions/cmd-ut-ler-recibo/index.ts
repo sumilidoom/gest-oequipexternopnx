@@ -2,7 +2,7 @@
 // Recebe: { arquivo, hash, paginas, imagens: ["data:image/jpeg;base64,..."] }   (Authorization: sessao do comodatos)
 // Devolve: { ok, id, status, ja_lido }
 // - A loja e identificada pelo CNPJ impresso (cmd_parceiros_sankhya); sem CNPJ, pelo nome exato.
-// - Cada item e ligado ao catalogo pelos textos ja conferidos antes (cmd_ut_apelidos).
+// - Cada item e ligado ao utensilio pelos textos ja conferidos (cmd_ut_apelidos) e pelas regras (cmd_ut_regras); kits sao desmontados.
 // - Nada entra no saldo aqui: o recibo fica LIDO ate alguem conferir na tela.
 // - Mesmo arquivo (mesmo hash) nao e lido duas vezes, salvo se a leitura anterior deu erro.
 // Chave da Claude: secret ANTHROPIC_API_KEY ou a do Nito (voz_config.anthropic_api_key).
@@ -212,6 +212,8 @@ Deno.serve(async (req) => {
         return { recibo_id: rec.id, ordem: k + 1, ...i, item_id: a?.item_id ?? null, fator: a?.fator ?? 1 }
       }))
       if (e2) throw new Error('gravar itens: ' + e2.message)
+      // Liga ao utensilio pelas regras e desmonta kits (ex.: KIT FORMAS).
+      await db.rpc('cmd_ut_processar_recibo', { p_id: rec.id })
     }
     return J({ ok: true, id: rec.id, status: 'LIDO' })
   } catch (e) {

@@ -144,7 +144,7 @@
           <button data-ut="recibos">Recibos <span id="ut-qtd-conferir" class="contador oculto"></span></button>
           <button data-ut="envios">Notas de envio</button>
           <button data-ut="estoque">Estoque</button>
-          <button data-ut="cadastro">Cadastro e vínculo</button>
+          <button data-ut="cadastro">Utensílios</button>
         </nav>
 
         <section class="painel ut-sub" id="ut-lojas">
@@ -161,7 +161,7 @@
           <label class="arquivo" id="ut-zona-arquivo">
             <input type="file" id="ut-arquivo" multiple accept=".rar,.zip,.pdf,.jpg,.jpeg,.png,.webp" />
             <b>Arraste aqui o RAR ou ZIP com os recibos</b><br />
-            <span class="sutil">ou PDFs e fotos soltos. Cada recibo é lido pela IA e fica esperando a sua conferência; arquivos já lidos são pulados.</span>
+            <span class="sutil">ou PDFs e fotos soltos. Cada recibo é lido pela IA e ligado sozinho aos utensílios; arquivos já lidos são pulados.</span>
           </label>
           <div id="ut-progresso" class="ut-progresso oculto">
             <div class="ut-barra"><div id="ut-barra"></div></div>
@@ -198,7 +198,7 @@
         <section class="ut-sub oculto" id="ut-cadastro">
           <div class="ut-duas">
             <section class="painel">
-              <div class="painel-topo"><h2>Utensílios</h2><button id="ut-novo-item">Novo utensílio</button></div>
+              <div class="painel-topo"><h2>Utensílios</h2><button id="ut-novo-item" class="secundario" title="Para utensílio que não existe no Sankhya">Sem código no Sankhya</button></div>
               <div class="filtros"><input id="ut-busca-itens" type="search" placeholder="Buscar utensílio..." /></div>
               <div class="tabela-wrap"><table id="ut-tabela-itens"></table></div>
             </section>
@@ -207,8 +207,7 @@
               <div class="filtros">
                 <input id="ut-busca-produtos" type="search" placeholder="Buscar código ou descrição..." />
                 <select id="ut-filtro-produtos">
-                  <option value="sugestao">Sugestões (parecem utensílios)</option><option value="vinculados">Vinculados</option>
-                  <option value="sem">Sem vínculo</option><option value="ignorados">Ignorados</option><option value="todos">Todos</option>
+                  <option value="marcados">Marcados como utensílio</option><option value="sugestao">Parecem utensílios (não marcados)</option><option value="todos">Todos</option>
                 </select>
               </div>
               <div class="tabela-wrap"><table id="ut-tabela-produtos"></table></div>
