@@ -179,6 +179,33 @@ async function statusSk(nunota: number) {
   const r = await q(`SELECT NUNOTA, NUMNOTA, STATUSNOTA, STATUSNFE FROM TGFCAB WHERE NUNOTA = ${inteiro(nunota)}`)
   return r[0] || null
 }
+// nota que saiu da TGFCAB: cancelada (vai para a TGFCAN com o motivo) ou simplesmente excluida
+async function canceladaSk(nunota: number) {
+  const r = await q(`SELECT MOTCANCEL, TO_CHAR(DTCANC,'DD/MM/YYYY HH24:MI') DT FROM TGFCAN WHERE NUNOTA = ${inteiro(nunota)}`)
+  return r[0] ? `${r[0].MOTCANCEL || 'sem motivo informado'} (cancelada em ${r[0].DT})` : null
+}
+async function notaSumiu(nota: any, user: string) {
+  const canc = await canceladaSk(nota.nunota)
+  if (canc) {
+    const { error } = await db.rpc('cmd_oc_desfazer_nota', { p_nota_id: nota.id, p_usuario: user, p_motivo: canc })
+    if (error) throw new Error('desfazer movimentacao: ' + error.message)
+    return 'CANCELADA'
+  }
+  await db.from('cmd_oc_notas_sk').update({ status: 'EXCLUIDA', atualizado_em: new Date().toISOString() }).eq('id', nota.id)
+  await evento(nota.ocorrencia_id, 'NOTA_EXCLUIDA', `A nota ${nota.nunota} foi excluída no Sankhya`, user)
+  return 'EXCLUIDA'
+}
+// notas confirmadas pelo sistema nos ultimos 30 dias que foram canceladas no Sankhya
+async function conferirCanceladas() {
+  const desde = new Date(Date.now() - 30 * 86400000).toISOString()
+  const { data } = await db.from('cmd_oc_notas_sk').select('*').eq('status', 'CONFIRMADA').gte('confirmado_em', desde).not('nunota', 'is', null)
+  if (!data?.length) return 0
+  const can = await q(`SELECT NUNOTA FROM TGFCAN WHERE NUNOTA IN (${data.map((n: any) => inteiro(n.nunota)).join(',')})`)
+  const canc = new Set(can.map((r) => Number(r.NUNOTA)))
+  let n = 0
+  for (const nota of data.filter((x: any) => canc.has(Number(x.nunota)))) { await notaSumiu(nota, 'SISTEMA'); n++ }
+  return n
+}
 
 // Plaqueta criada no sistema (equipamento sem patrimonio no cliente): cadastra o bem no Sankhya (Imobilizado / TCIBEM),
 // como e feito na tela de cadastro de bens: sem nota de origem, valor de aquisicao igual ao do ultimo bem do produto.
@@ -431,7 +458,9 @@ Deno.serve(async (req) => {
         const { data } = await db.from('cmd_segredos').select('valor').eq('chave', 'cron_secret').single()
         if (!data || data.valor !== chave) return J({ ok: false, error: 'nao autorizado' }, 401)
       } else if (!(await usuario(req))) return J({ ok: false, error: 'nao autorizado' }, 401)
-      return J({ ok: true, ...(await bensSync()) })
+      const bens = corpo.so_canceladas ? {} : await bensSync()
+      const canceladas = await conferirCanceladas().catch(() => 0)
+      return J({ ok: true, ...bens, canceladas })
     }
 
     const user = await usuario(req)
@@ -451,7 +480,7 @@ Deno.serve(async (req) => {
       if (!oc) throw new Falha(404, 'ocorrencia nao encontrada')
       if (!['PENDENTE', 'AGENDADA', 'EXECUTADA'].includes(oc.status)) throw new Falha(400, 'a ocorrencia precisa estar aprovada')
       if (!oc.codparc) throw new Falha(400, 'o cliente nao esta ligado a um parceiro do Sankhya')
-      const ativas = new Set((oc.notas_sk || []).filter((n: any) => !['ERRO', 'EXCLUIDA'].includes(n.status)).map((n: any) => n.movimento))
+      const ativas = new Set((oc.notas_sk || []).filter((n: any) => !['ERRO', 'EXCLUIDA', 'CANCELADA'].includes(n.status)).map((n: any) => n.movimento))
       const geradas = []
       for (const mov of ['REMESSA', 'RETORNO'] as const) {
         if (ativas.has(mov)) continue
@@ -467,8 +496,8 @@ Deno.serve(async (req) => {
       if (nota.status !== 'PENDENTE' || !nota.nunota) throw new Falha(400, 'a nota nao esta pendente de confirmacao')
       const antes = await statusSk(nota.nunota)
       if (!antes) {
-        await db.from('cmd_oc_notas_sk').update({ status: 'EXCLUIDA', atualizado_em: new Date().toISOString() }).eq('id', nota.id)
-        throw new Falha(410, `a nota ${nota.nunota} nao existe mais no Sankhya`)
+        const st = await notaSumiu(nota, user)
+        throw new Falha(410, `a nota ${nota.nunota} ${st === 'CANCELADA' ? 'foi cancelada' : 'nao existe mais'} no Sankhya`)
       }
       if (antes.STATUSNOTA !== 'L') {
         await sk('mgecom', 'CACSP.confirmarNota', {
@@ -484,12 +513,9 @@ Deno.serve(async (req) => {
     if (acao === 'atualizar_nota') {
       const nota = await carregarNota(inteiro(corpo.nota_id))
       if (!nota.nunota) throw new Falha(400, 'a nota nao chegou a ser criada no Sankhya')
+      if (['CANCELADA', 'EXCLUIDA'].includes(nota.status)) return J({ ok: true, status: nota.status })
       const s = await statusSk(nota.nunota)
-      if (!s) {
-        await db.from('cmd_oc_notas_sk').update({ status: 'EXCLUIDA', atualizado_em: new Date().toISOString() }).eq('id', nota.id)
-        await evento(nota.ocorrencia_id, 'NOTA_EXCLUIDA', `A nota ${nota.nunota} foi excluída no Sankhya`, user)
-        return J({ ok: true, status: 'EXCLUIDA' })
-      }
+      if (!s) return J({ ok: true, status: await notaSumiu(nota, user) })
       if (s.STATUSNOTA === 'L' && nota.status !== 'CONFIRMADA') { await marcarConfirmada(nota, s, user); return J({ ok: true, status: 'CONFIRMADA' }) }
       await db.from('cmd_oc_notas_sk').update({ numnota: s.NUMNOTA != null ? Number(s.NUMNOTA) : null, statusnfe: s.STATUSNFE ?? null, atualizado_em: new Date().toISOString() }).eq('id', nota.id)
       return J({ ok: true, status: nota.status, statusnfe: s.STATUSNFE })

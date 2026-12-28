@@ -11,7 +11,7 @@ const CO_STATUS = {
   SOLICITADA: ['Aguardando aprovação', 'alerta'], REPROVADA: ['Reprovada', 'erro'], PENDENTE: ['Aprovada', 'ok'],
   AGENDADA: ['Agendada', 'ok'], EXECUTADA: ['Executada', 'ok'], CONCLUIDA: ['Concluída', 'cinza'], CANCELADA: ['Cancelada', 'cinza'],
 }
-const CO_NOTA = { GERANDO: ['Gerando...', 'alerta'], PENDENTE: ['Aguardando confirmação', 'alerta'], CONFIRMADA: ['Confirmada', 'ok'], ERRO: ['Erro', 'erro'], EXCLUIDA: ['Excluída no Sankhya', 'cinza'] }
+const CO_NOTA = { GERANDO: ['Gerando...', 'alerta'], PENDENTE: ['Aguardando confirmação', 'alerta'], CONFIRMADA: ['Confirmada', 'ok'], ERRO: ['Erro', 'erro'], EXCLUIDA: ['Excluída no Sankhya', 'cinza'], CANCELADA: ['NF-e cancelada', 'erro'] }
 const CO_SIT = { ESTOQUE: ['No estoque', 'ok'], CLIENTE: ['No cliente', 'alerta'], REFORMA: ['Em reforma', 'erro'], BAIXADO: ['Baixado', 'cinza'] }
 const CO_CONDICOES = ['NOVO', 'REFORMADO', 'SEMINOVO', 'USADO', 'DEFEITO']
 const coNum = (id) => 'OC-' + String(id).padStart(4, '0')
@@ -138,7 +138,7 @@ function coDesenharLista() {
   $('co-contador').textContent = `${num(l.length)} ocorrência(s)`
   $('co-tabela').innerHTML = `<thead><tr><th>Nº</th><th>Cliente</th><th>Tipo</th><th>Equipamentos</th><th>Situação</th><th>Previsão</th><th>Notas no Sankhya</th></tr></thead>
     <tbody>${l.map((o) => {
-      const notas = (o.notas_sk || []).filter((n) => n.status !== 'EXCLUIDA')
+      const notas = (o.notas_sk || []).filter((n) => !['EXCLUIDA', 'CANCELADA'].includes(n.status) || n === (o.notas_sk || []).at(-1))
       return `<tr data-oc="${o.id}" class="clicavel">
         <td><b>${coNum(o.id)}</b>${o.prioridade !== 'NORMAL' ? ` <span class="tag erro">${esc(o.prioridade)}</span>` : ''}</td>
         <td>${esc(o.cliente)}<br><span class="sutil">cód. ${o.codparc ?? '—'}</span></td>
@@ -303,7 +303,7 @@ function coLerItensForm() {
 
 // ---------- DETALHE ----------
 function coEtapas(o) {
-  const notas = (o.notas_sk || []).filter((n) => !['ERRO', 'EXCLUIDA'].includes(n.status))
+  const notas = (o.notas_sk || []).filter((n) => !['ERRO', 'EXCLUIDA', 'CANCELADA'].includes(n.status))
   const passos = [
     ['Solicitada', true],
     ['Aprovada', !['SOLICITADA', 'REPROVADA'].includes(o.status)],
@@ -327,7 +327,7 @@ async function coAbrir(id) {
   ])
   co.bensDaOc = bens
   const aprovada = ['PENDENTE', 'AGENDADA', 'EXECUTADA'].includes(o.status)
-  const notasAtivas = (o.notas_sk || []).filter((n) => !['ERRO', 'EXCLUIDA'].includes(n.status))
+  const notasAtivas = (o.notas_sk || []).filter((n) => !['ERRO', 'EXCLUIDA', 'CANCELADA'].includes(n.status))
   const temItens = (o.itens || []).some((i) => i.codprod)
   const faltaNota = ['ENTREGAR', 'RECOLHER'].some((m) => (o.itens || []).some((i) => i.movimento === m && i.codprod) &&
     !notasAtivas.some((n) => n.movimento === (m === 'ENTREGAR' ? 'REMESSA' : 'RETORNO')))
@@ -354,7 +354,10 @@ async function coAbrir(id) {
       <div class="co-plaquetas">${plaq}</div>${avisos}</div>`
   }).join('') || '<p class="sutil">Sem equipamentos.</p>'
 
-  const blocoNotas = (o.notas_sk || []).map((n) => `
+  const todasNotas = o.notas_sk || []
+  const notasVisiveis = todasNotas.filter((n, k) => n.status !== 'ERRO' || k === todasNotas.length - 1)
+  const errosAntigos = todasNotas.length - notasVisiveis.length
+  const blocoNotas = (errosAntigos ? `<p class="sutil">${errosAntigos} tentativa(s) anterior(es) com erro (detalhes no histórico).</p>` : '') + notasVisiveis.map((n) => `
     <div class="co-nota">
       <div><b>${n.movimento === 'REMESSA' ? 'Remessa' : 'Retorno'} · TOP ${n.codtipoper}</b> ${coTag(CO_NOTA, n.status)}
         ${n.nunota ? `<span class="sutil">nº único ${n.nunota}</span>` : ''} ${n.numnota ? `<b>NF ${n.numnota}</b>` : ''}
@@ -415,7 +418,7 @@ async function coAbrir(id) {
 
     <h3>Notas no Sankhya</h3>
     ${blocoNotas}
-    ${aprovada && faltaNota && co.aprovador ? `<div class="linha-botoes"><button id="coa-gerar">${(o.notas_sk || []).some((n) => n.status === 'ERRO') ? 'Gerar de novo' : 'Gerar nota' + (o.tipo === 'TROCA' ? 's (remessa e retorno)' : '')} no Sankhya</button></div>` : ''}
+    ${aprovada && faltaNota && co.aprovador ? `<div class="linha-botoes"><button id="coa-gerar">${(o.notas_sk || []).some((n) => ['ERRO', 'CANCELADA'].includes(n.status)) ? 'Gerar de novo' : 'Gerar nota' + (o.tipo === 'TROCA' ? 's (remessa e retorno)' : '')} no Sankhya</button></div>` : ''}
     ${aprovada && faltaNota && !co.aprovador ? '<p class="sutil">Quem aprova comodatos gera e confirma as notas no Sankhya.</p>' : ''}
 
     <h3>Termo de comodato</h3>
@@ -611,7 +614,7 @@ function coLigarDetalhe(o) {
 // ---------- TERMO DE COMODATO / COMPROVANTE DE RECOLHIMENTO ----------
 async function coImprimirTermo(o, modo) {
   const mov = modo === 'TERMO' ? 'ENTREGAR' : 'RECOLHER'
-  const nota = (o.notas_sk || []).find((n) => n.movimento === (mov === 'ENTREGAR' ? 'REMESSA' : 'RETORNO') && !['ERRO', 'EXCLUIDA'].includes(n.status))
+  const nota = (o.notas_sk || []).find((n) => n.movimento === (mov === 'ENTREGAR' ? 'REMESSA' : 'RETORNO') && !['ERRO', 'EXCLUIDA', 'CANCELADA'].includes(n.status))
   const cods = [...new Set((o.itens || []).map((i) => i.codprod).filter(Boolean))]
   const { data: ref } = cods.length ? await sb.from('cmd_v_saldo').select('codprod, vlr_unit_ref').in('codprod', cods).not('vlr_unit_ref', 'is', null).limit(500) : { data: [] }
   const vlrRef = new Map((ref || []).map((r) => [r.codprod, Number(r.vlr_unit_ref)]))
