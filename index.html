@@ -54,6 +54,9 @@
         <button data-aba="saldo" class="ativa" data-titulo="Painel de comodatos" data-sub="Equipamentos da Pannemix em cada cliente, atualizados pelo Sankhya">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           Painel</button>
+        <button data-aba="comodatos" data-titulo="Comodatos" data-sub="Solicitações, aprovação, notas no Sankhya, termos, trocas e plaquetas">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 3h15v13H1zM16 8h4l3 3v5h-7"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+          Comodatos <span id="qtd-comodatos" class="selo"></span></button>
         <button data-aba="estoque" data-titulo="Estoque de equipamentos" data-sub="O que está guardado na Matriz e em Teresina, segundo o Sankhya">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21V8l9-5 9 5v13"/><path d="M7 21v-8h10v8M7 17h10"/></svg>
           Estoque</button>
@@ -112,6 +115,42 @@
             <button id="btn-exportar" class="secundario">Exportar CSV</button>
           </div>
           <div class="tabela-wrap grande"><table id="tabela-clientes"></table></div>
+        </section>
+      </main>
+
+      <!-- COMODATOS -->
+      <main id="aba-comodatos" class="aba oculto">
+        <div class="resumo" id="co-resumo"></div>
+        <nav class="subabas" id="co-subabas">
+          <button data-co="ocorrencias" class="ativa">Ocorrências</button>
+          <button data-co="plaquetas">Plaquetas</button>
+        </nav>
+        <section class="painel co-sub" id="co-ocorrencias">
+          <div class="filtros">
+            <input id="co-busca" type="search" placeholder="Buscar OC, cliente, equipamento ou plaqueta..." />
+            <select id="co-filtro-status">
+              <option value="ABERTAS">Em aberto</option><option value="APROVAR">Aguardando aprovação</option>
+              <option value="FECHADAS">Concluídas</option><option value="CANCELADAS">Canceladas e reprovadas</option><option value="">Todas</option>
+            </select>
+            <select id="co-filtro-tipo"><option value="">Todos os tipos</option><option value="ENTREGA">Entrega</option><option value="RECOLHIMENTO">Recolhimento</option>
+              <option value="TROCA">Troca</option><option value="MANUTENCAO">Manutenção</option><option value="OUTRO">Outro</option></select>
+            <span id="co-contador" class="sutil"></span>
+            <button id="co-nova">Nova solicitação</button>
+          </div>
+          <div class="tabela-wrap grande"><table id="co-tabela"></table></div>
+        </section>
+        <section class="painel co-sub oculto" id="co-plaquetas">
+          <div class="filtros">
+            <input id="co-busca-bens" type="search" placeholder="Buscar plaqueta, equipamento ou cliente..." />
+            <select id="co-filtro-sit"><option value="">Todas as situações</option><option value="ESTOQUE">No estoque</option><option value="CLIENTE">No cliente</option>
+              <option value="REFORMA">Em reforma</option><option value="BAIXADO">Baixadas</option></select>
+            <span id="co-contador-bens" class="sutil"></span>
+            <button id="co-sync-bens" class="secundario">Ler plaquetas do Sankhya</button>
+            <button id="co-exportar-bens" class="secundario">Exportar CSV</button>
+          </div>
+          <p class="sutil" style="margin-top:0">O sistema passa a ser a referência de onde está cada plaqueta a partir das notas que ele confirma.
+            As demais vêm do histórico do Sankhya, que pode estar desatualizado.</p>
+          <div class="tabela-wrap grande"><table id="co-tabela-bens"></table></div>
         </section>
       </main>
 
@@ -286,6 +325,11 @@
     <button id="ut-fechar" class="fechar" title="Fechar">✕</button>
     <div id="ut-gaveta-conteudo"></div>
   </aside>
+  <div id="co-fundo" class="fundo-detalhe oculto"></div>
+  <aside id="co-gaveta" class="gaveta larga">
+    <button id="co-fechar" class="fechar" title="Fechar">✕</button>
+    <div id="co-gaveta-conteudo"></div>
+  </aside>
   <div id="ut-impressao" class="ut-impressao"></div>
 
   <div id="aviso" class="aviso oculto"></div>
@@ -295,5 +339,6 @@
   <script src="app.js"></script>
   <script src="vendor/pdfjs/pdf.min.js"></script>
   <script src="utensilios.js"></script>
+  <script src="comodatos.js"></script>
 </body>
 </html>
