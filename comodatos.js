@@ -102,6 +102,7 @@ document.querySelectorAll('#co-subabas button').forEach((b) => b.addEventListene
 // ---------- gaveta ----------
 function coAbrirGaveta(html) {
   $('co-gaveta-conteudo').innerHTML = html
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {}) // mapa em tela cheia esconderia a gaveta
   $('co-gaveta').classList.remove('estreita')
   $('co-gaveta').classList.add('aberta')
   $('co-fundo').classList.remove('oculto')

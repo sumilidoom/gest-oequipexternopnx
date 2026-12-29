@@ -466,3 +466,18 @@ button.perigo { color: var(--bordo-claro); }
 .vf-dados dt { color: var(--texto-2); } .vf-dados dd { margin: 0; white-space: pre-line; }
 @media (max-width: 600px) { .gaveta.estreita { padding: 22px 18px 0; } .vf-pe { margin: 0 -18px; padding: 12px 18px; } }
 .vf .vf-item.oculto { display: none; }
+/* mapa: legenda fora do mapa (não cobre o logo do Google) e balão legível */
+#vt-mapa { height: 484px; }
+.vt-legenda { position: static; background: none; border-radius: 0; padding: 9px 14px; font-size: 12px; gap: 16px; }
+.vt-info { position: relative; padding: 2px; }
+.vt-info b { color: #1a1410; display: inline-block; padding-right: 30px; font-size: 14px; }
+.vt-info .co-aviso { color: #8a4b12; }
+.vt-info-x, .vt-info-x:hover { position: absolute; top: -4px; right: -4px; width: 28px; height: 28px; padding: 0; background: none; color: #555; font-size: 14px; }
+.vt-info-bt button.secundario:hover { background: #eee; color: #1a1410; }
+.vt-tec-cab { box-sizing: border-box; padding-right: 6px; }
+.vt-tec-cab .sutil { white-space: nowrap; }
+.vt-trecho { float: right; margin-left: 10px; font-size: 12px; color: var(--ouro); }
+.vt-chip.atrasada { border-color: var(--ouro); border-style: dashed; }
+@media (max-width: 1100px) { #vt-mapa { height: 400px; } }
+.vt-tec-cab:hover { background: none; text-decoration: underline; }
+.vt-chip:hover { background: var(--card); border-color: var(--ouro); }

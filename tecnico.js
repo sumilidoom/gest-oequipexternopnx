@@ -88,6 +88,8 @@ async function carregar() {
     $('t-conteudo').innerHTML = `<p class="t-vazio">Não foi possível carregar: ${esc(erroMsg(e))}</p>`
   } finally { st.carregando = false; $('t-atualizar').disabled = false }
 }
+// só mostra km se a rota guardada for das visitas que estão no dia
+const rotaValida = (s) => { const r = st.rotas.find((x) => x.data === s), l = doDia(s).filter((v) => v.lat != null); return r && l.length === (r.ordem || []).length && l.every((v) => r.ordem.map(Number).includes(v.id)) ? r : null }
 const doDia = (s) => st.visitas.filter((v) => v.data === s).sort((a, b) => (a.ordem ?? 99) - (b.ordem ?? 99) || a.id - b.id)
 
 // ---------- telas ----------
@@ -118,7 +120,7 @@ function telaDia() {
   const l = doDia(st.ref)
   const box = $('t-conteudo')
   if (!l.length) { box.innerHTML = '<p class="t-vazio">Nenhuma visita neste dia.</p>'; return }
-  const rota = st.rotas.find((r) => r.data === st.ref)
+  const rota = rotaValida(st.ref)
   const feitas = l.filter((v) => v.status === 'CONCLUIDA').length
   const url = linkRota(l.filter((v) => v.status === 'AGENDADA').length ? l.filter((v) => v.status === 'AGENDADA') : l)
   box.innerHTML = `
@@ -136,7 +138,7 @@ function cartao(v, n) {
   const nav = v.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${Number(v.lat)},${Number(v.lng)}&travelmode=driving`
     : v.endereco ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.endereco)}` : ''
   return `<article class="t-parada ${v.status === 'CONCLUIDA' ? 'concluida' : ''}">
-    <div class="t-parada-cab"><div class="t-num">${v.status === 'CONCLUIDA' ? '✓' : v.ordem || n}</div>
+    <div class="t-parada-cab"><div class="t-num">${v.status === 'CONCLUIDA' ? '✓' : n}</div>
       <div><div class="t-cli">${esc(v.cliente)}</div>${v.endereco ? `<div class="t-end">${esc(v.endereco)}</div>` : ''}</div></div>
     <div class="t-tags"><span class="t-tag">${esc(TIPOS[v.tipo] || v.tipo)}</span>
       ${PRIO[v.prioridade] ? `<span class="t-tag ${String(v.prioridade).toLowerCase()}">${PRIO[v.prioridade]}</span>` : ''}
@@ -155,7 +157,7 @@ function telaSemana(ini) {
   const dias = Array.from({ length: 7 }, (_, k) => somar(ini, k)).filter((d) => dow(d) <= 6 || doDia(d).length)
   $('t-conteudo').innerHTML = dias.map((d) => {
     const l = doDia(d)
-    const r = st.rotas.find((x) => x.data === d)
+    const r = rotaValida(d)
     return `<div class="t-dia ${d === hoje() ? 'hoje' : ''}" data-dia="${d}">
       <div class="t-dia-cab">${diaLongo(d)}<span>${l.length ? `${l.length} visita(s)${r?.distancia_m ? ' · ' + km(r.distancia_m) : ''}` : 'livre'}</span></div>
       ${l.length ? `<ol>${l.map((v) => `<li class="${v.status === 'CONCLUIDA' ? 'concluida' : ''}">${esc(v.cliente)}</li>`).join('')}</ol>` : ''}
