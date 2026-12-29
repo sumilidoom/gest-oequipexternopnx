@@ -59,10 +59,10 @@ async function vtCarregar() {
     vtResumo()
     vtDesenhar()
     vtMapaIniciar()
-    if (vt.clientes.some((x) => x.lat == null && !x.endereco && x.codparc)) {
-      sb.functions.invoke('cmd-visitas', { body: { acao: 'enderecos' } }).then(async ({ data }) => {
-        if (data?.enderecos) { vt.clientes = await buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome')); vtResumo(); vtDesenharClientes() }
-      }).catch(() => {})
+    if (vt.clientes.some((x) => x.lat == null) || vt.tecnicos.some((t) => t.ativo && t.base_lat == null)) {
+      const precisaEnd = vt.clientes.some((x) => x.lat == null && !x.endereco && x.codparc)
+      ;(precisaEnd ? sb.functions.invoke('cmd-visitas', { body: { acao: 'enderecos' } }) : Promise.resolve())
+        .catch(() => {}).then(() => vtLocalizarServidor(false))
     }
   } catch (e) { vtErro(e) }
 }
@@ -195,13 +195,13 @@ function vtDesenharClientes() {
   const termo = $('vt-busca').value.trim().toUpperCase()
   const l = vt.clientes.filter((c) => !termo || String(c.nome).toUpperCase().includes(termo) || String(c.codparc) === termo)
     .sort((a, b) => (a.lat == null ? 0 : 1) - (b.lat == null ? 0 : 1) || String(a.nome).localeCompare(String(b.nome)))
-  const semGeo = vt.clientes.filter((c) => c.lat == null && c.endereco).length
-  $('vt-geo-acoes').innerHTML = semGeo && vt.mapa ? `<button class="secundario" id="vt-geocodificar">Localizar ${semGeo} cliente(s) pelo endereço</button>` : ''
-  const b = $('vt-geocodificar'); if (b) b.addEventListener('click', vtGeocodificar)
+  const semGeo = vt.clientes.filter((c) => c.lat == null).length
+  $('vt-geo-acoes').innerHTML = semGeo ? `<button class="secundario" id="vt-geocodificar">Localizar ${semGeo} cliente(s) no Google</button>` : ''
+  const b = $('vt-geocodificar'); if (b) b.addEventListener('click', () => vtLocalizarServidor(true))
   $('vt-clientes-lista').innerHTML = l.slice(0, 300).map((c) => `
     <div class="vt-item" data-cliente="${c.id}">
       <div><b>${esc(c.nome)}</b> <span class="sutil">${c.codparc ? 'cód. ' + c.codparc : 'sem código Sankhya'}</span>
-        ${c.lat == null ? '<span class="tag alerta">sem localização</span>' : ''} ${c.visitas_abertas ? `<span class="tag ok">${c.visitas_abertas} visita(s)</span>` : ''}</div>
+        ${c.lat == null ? '<span class="tag alerta">sem localização</span>' : (c.geo_obs && /confira|representante/.test(c.geo_obs) ? `<span class="tag" title="${esc(c.geo_obs)}">confira a posição</span>` : '')} ${c.visitas_abertas ? `<span class="tag ok">${c.visitas_abertas} visita(s)</span>` : ''}</div>
       <div class="sutil">${num(c.equipamentos)} equipamento(s)${c.endereco ? ' · ' + esc(c.endereco) : ''}</div>
     </div>`).join('') || '<p class="sutil">Nenhum cliente.</p>'
   document.querySelectorAll('#vt-clientes-lista [data-cliente]').forEach((d) => d.addEventListener('click', () => vtFocarCliente(Number(d.dataset.cliente))))
@@ -211,26 +211,21 @@ function vtDesenharClientes() {
 function vtMapaIniciar() {
   if (vt.mapa) { vtMarcadores(); return }
   if (!vt.chave) {
-    $('vt-mapa').innerHTML = `<div class="vt-sem-chave"><h3>Mapa do Google</h3>
-      <p>Para mostrar o mapa e calcular as rotas, o sistema precisa de uma chave da API do Google Maps com as APIs
-      <b>Maps JavaScript</b>, <b>Geocoding</b> e <b>Routes</b> ativadas no Google Cloud.</p>
-      ${vt.aprovador ? `<div class="linha-botoes"><input id="vt-chave" placeholder="AIza..." style="flex:1"><button id="vt-chave-salvar">Salvar chave</button></div>
-        <p class="sutil">Depois de salvar, restrinja a chave no Google Cloud ao site gest-oequipexternopnx.pages.dev.</p>`
-        : '<p class="sutil">Peça a quem aprova comodatos para cadastrar a chave.</p>'}</div>`
-    const b = $('vt-chave-salvar')
-    if (b) b.addEventListener('click', async () => {
-      const k = $('vt-chave').value.trim()
-      if (!/^AIza[\w-]{20,}$/.test(k)) return aviso('A chave do Google começa com AIza.')
-      const { error } = await sb.rpc('cmd_maps_key_salvar', { p_chave: k })
-      if (error) return vtErro(error)
-      vt.chave = k
+    // mesma chave do Google usada no sistema de pendências (guardada no servidor)
+    $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><p class="sutil">Carregando o mapa do Google…</p></div>'
+    if (vt.buscandoChave) return
+    vt.buscandoChave = true
+    sb.functions.invoke('cmd-visitas', { body: { acao: 'config' } }).then(({ data, error }) => {
+      vt.buscandoChave = false
+      if (error || !data?.maps_key) { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><h3>Mapa do Google</h3><p class="co-aviso">Não foi possível obter a chave do Google Maps. As rotas continuam sendo calculadas pelo Google no servidor.</p></div>'; return }
+      vt.chave = data.maps_key
       vtMapaIniciar()
-    })
+    }).catch(() => { vt.buscandoChave = false })
     return
   }
   if (window.google?.maps) return vtMapaCriar()
   window.vtMapsPronto = vtMapaCriar
-  window.gm_authFailure = () => { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><h3>Mapa do Google</h3><p class="co-aviso">O Google recusou a chave do mapa. Confira se a API Maps JavaScript está ativa e se o site gest-oequipexternopnx.pages.dev está liberado na chave.</p></div>' }
+  window.gm_authFailure = () => { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><h3>Mapa do Google</h3><p class="co-aviso">O Google recusou mostrar o mapa neste endereço do sistema. A agenda, a localização dos clientes e o cálculo das rotas continuam funcionando pelo Google no servidor; use “Abrir no Google Maps” para ver o trajeto.</p></div>' }
   const s = document.createElement('script')
   s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(vt.chave)}&libraries=geometry&language=pt-BR&region=BR&callback=vtMapsPronto&loading=async`
   s.async = true
@@ -310,6 +305,7 @@ function vtInfoCliente(id) {
   vt.info.setContent(`<div class="vt-info">
     <b>${esc(c.nome)}</b><br><span>${c.codparc ? 'cód. ' + c.codparc + ' · ' : ''}${num(c.equipamentos)} equipamento(s)</span>
     ${c.endereco ? `<div>${esc(c.endereco)}</div>` : ''}
+    ${c.geo_obs && /confira|representante/.test(c.geo_obs) ? `<div class="co-aviso">${esc(c.geo_obs)}</div>` : ''}
     ${(c.itens || []).length ? `<div class="vt-info-itens">${c.itens.map((i) => `${num(i.qtd)} × ${esc(i.produto)}`).join('<br>')}</div>` : ''}
     ${abertas.length ? `<div class="vt-info-vis">${abertas.map((v) => `<a href="#" data-iv="${v.id}">${esc(VT_TIPOS[v.tipo])} · ${v.data ? dataBR(v.data) + ' · ' + esc(v.tecnico || '') : 'sem agenda'}</a>`).join('<br>')}</div>` : ''}
     ${c.ultima_visita ? `<div>Última visita: ${dataBR(c.ultima_visita)}</div>` : ''}
@@ -343,10 +339,24 @@ async function vtSalvarGeo(c, lat, lng, origem, endereco = null) {
   const { error } = await sb.rpc('cmd_cliente_geo', { p_cliente_id: c.id, p_lat: lat, p_lng: lng, p_endereco: endereco, p_origem: origem })
   if (error) return vtErro(error)
   c.lat = lat; c.lng = lng; c.geo_origem = origem
+  if (origem === 'MANUAL') c.geo_obs = null
   if (endereco) c.endereco = endereco
   vt.visitas.filter((v) => v.cliente_id === c.id).forEach((v) => { v.lat = lat; v.lng = lng })
   vtMarcadores(); vtResumo(); vtDesenharClientes()
   if (origem === 'MANUAL') aviso(`${c.nome}: posição salva.`)
+}
+async function vtLocalizarServidor(manual) {
+  const b = $('vt-geocodificar'); if (b) b.disabled = true
+  try {
+    const { data, error } = await sb.functions.invoke('cmd-visitas', { body: { acao: 'localizar' } })
+    if (error) throw error
+    if (data?.localizados || manual) {
+      vt.clientes = await buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome'))
+      const tec = await sb.from('cmd_tecnicos_manut').select('*').order('nome'); if (tec.data) vt.tecnicos = tec.data
+      vtResumo(); vtDesenharClientes(); if (vt.mapa) { vtMarcadores(); vtBases() }
+    }
+    if (manual) aviso(`${data?.localizados || 0} cliente(s) localizados no Google${data?.nao_encontrados ? `; ${data.nao_encontrados} não encontrados (use “Corrigir posição”)` : ''}.`, 8000)
+  } catch (e) { if (manual) vtErro(e) } finally { if (b) b.disabled = false }
 }
 async function vtGeocodificar() {
   const l = vt.clientes.filter((c) => c.lat == null && c.endereco)
@@ -437,9 +447,8 @@ function vtMostrarRota() {
   }
   if (!limites.isEmpty()) vt.mapa.fitBounds(limites, 60)
 }
-// Roteirizador do Google: Routes API (otimiza a ordem das paradas); se ela não estiver liberada na chave, usa o Directions do Maps JS.
+// Roteirizador do Google: Routes API no servidor (otimiza a ordem das paradas); se falhar e o mapa estiver aberto, usa o Directions do Maps JS.
 async function vtCalcularRota(tec, data, mostrar) {
-  if (!vt.mapa) throw new Error('o mapa do Google não está carregado')
   const base = vtBaseDe(tec)
   if (!base) throw new Error('o técnico não tem endereço de saída localizado; confira em “Técnicos”')
   const l = vtParadasDia(tec, data).filter((v) => v.lat != null)
@@ -447,29 +456,16 @@ async function vtCalcularRota(tec, data, mostrar) {
   if (l.length > 25) throw new Error('o Google otimiza no máximo 25 paradas por rota')
   const ll = (v) => ({ latitude: Number(v.lat), longitude: Number(v.lng) })
   let ordem, distancia, duracao, polyline
-  try {
-    const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': vt.chave,
-        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.optimizedIntermediateWaypointIndex' },
-      body: JSON.stringify({
-        origin: { location: { latLng: { latitude: base.lat, longitude: base.lng } } },
-        destination: { location: { latLng: { latitude: base.lat, longitude: base.lng } } },
-        intermediates: l.map((v) => ({ location: { latLng: ll(v) } })),
-        travelMode: 'DRIVE', optimizeWaypointOrder: l.length > 1, languageCode: 'pt-BR', regionCode: 'BR',
-      }),
-    })
-    const d = await r.json()
-    if (!r.ok || !d.routes?.[0]) throw new Error(d.error?.message || 'Routes API sem rota')
-    const rt = d.routes[0]
-    const idx = rt.optimizedIntermediateWaypointIndex?.length ? rt.optimizedIntermediateWaypointIndex : l.map((_, k) => k)
-    ordem = idx.map((k) => l[k].id)
-    distancia = rt.distanceMeters; duracao = parseInt(String(rt.duration || '0').replace('s', ''), 10); polyline = rt.polyline?.encodedPolyline
-  } catch (e1) {
+  // roteirizador do Google no servidor (mesma chave do sistema de pendências)
+  const { data: rs, error: re } = await sb.functions.invoke('cmd-visitas', { body: { acao: 'rota', origem: base, paradas: l.map((v) => ({ id: v.id, lat: Number(v.lat), lng: Number(v.lng) })) } })
+  if (!re && rs?.ok) {
+    ordem = rs.ordem; distancia = rs.distancia_m; duracao = rs.duracao_s; polyline = rs.polyline
+  } else {
+    if (!vt.mapa) throw new Error('o Google não calculou a rota' + (rs?.error ? ` (${rs.error})` : ''))
     const res = await new google.maps.DirectionsService().route({
       origin: base, destination: base, travelMode: google.maps.TravelMode.DRIVING, optimizeWaypoints: true,
       waypoints: l.map((v) => ({ location: { lat: Number(v.lat), lng: Number(v.lng) }, stopover: true })),
-    }).catch((e2) => { throw new Error(`o Google não calculou a rota (${e1.message}; ${e2.message || e2})`) })
+    }).catch((e2) => { throw new Error(`o Google não calculou a rota (${rs?.error || re?.message || ''}; ${e2.message || e2})`) })
     const rt = res.routes[0]
     ordem = rt.waypoint_order.map((k) => l[k].id)
     distancia = rt.legs.reduce((t, x) => t + (x.distance?.value || 0), 0)
@@ -679,7 +675,7 @@ function vtSugerir() {
       if (error) throw error
       await vtRecarregarDados()
       let n = 0
-      if (vt.mapa) for (const s of porSlot) { try { await vtCalcularRota(s.tec, s.data, false); n++ } catch { /* segue para o próximo dia */ } }
+      for (const s of porSlot) { try { await vtCalcularRota(s.tec, s.data, false); n++ } catch { /* segue para o próximo dia */ } }
       coFecharGaveta()
       vtCalendario(); vtMostrarRota()
       aviso(`Escala confirmada: ${proposta.length} visita(s) agendadas${n ? `, ${n} rota(s) calculadas pelo Google` : ''}.`, 7000)
