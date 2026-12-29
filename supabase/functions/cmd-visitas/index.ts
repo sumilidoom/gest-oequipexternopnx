@@ -1,6 +1,6 @@
 // cmd-visitas — apoio ao mapa de visitas técnicas (sessão do comodatos). Usa as mesmas chaves do Google do sistema de pendências
 // (secrets do projeto: GOOGLE_MAPS_BROWSER_KEY para o mapa na tela; GOOGLE_MAPS_KEY para rotas e localização no servidor).
-// POST { acao: 'config' }     -> chave do Google Maps para o navegador
+// POST { acao: 'config' }     -> chaves do Google Maps para o navegador (a do navegador e, se o Google recusar o endereço, a do servidor)
 // POST { acao: 'enderecos' }  -> traz do Sankhya o endereço dos clientes do mapa sem coordenada
 // POST { acao: 'localizar' }  -> localiza no Google (pelo endereço ou, sem endereço, pelo nome) clientes e bases dos técnicos sem coordenada
 // enderecos/localizar/rota também aceitam x-cron-key (rotina diária que localiza clientes novos)
@@ -141,7 +141,7 @@ Deno.serve(async (req) => {
       const { data: cu } = await db.from('cmd_usuarios').select('nomusu, ativo').eq('user_id', u.user.id).maybeSingle()
       if (!cu?.ativo) return J({ ok: false, error: 'nao autorizado' }, 401)
     }
-    if (corpo.acao === 'config') return J({ ok: true, maps_key: await chaveNavegador() })
+    if (corpo.acao === 'config') return J({ ok: true, maps_key: await chaveNavegador(), maps_key_srv: chaveServidor() })
     if (corpo.acao === 'localizar') return J(await acaoLocalizar())
     if (corpo.acao === 'rota') return J(await acaoRota(corpo))
     if (corpo.acao !== 'enderecos') return J({ ok: false, error: 'acao desconhecida' }, 400)

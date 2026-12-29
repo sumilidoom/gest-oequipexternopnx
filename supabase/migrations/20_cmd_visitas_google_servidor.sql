@@ -13,3 +13,7 @@ end $$;
 drop trigger if exists cmd_geo_limpa_obs on public.cmd_clientes_geo;
 create trigger cmd_geo_limpa_obs before insert or update on public.cmd_clientes_geo for each row execute function public.cmd_geo_limpa_obs();
 -- cron: cmd_visitas_enderecos_diario ('40 9 * * *', acao enderecos) e cmd_visitas_localizar_diario ('52 9 * * *', acao localizar), via net.http_post com x-cron-key de cmd_segredos.cron_secret
+
+-- 20c: tec_locais tem RLS sem policies; a view do mapa (security_invoker) lia vazio para o usuário (367 clientes "sem localização").
+-- Coordenadas do módulo de técnicos agora vêm por public.cmd_tec_locais_geo() (security definer, só para quem tem acesso aos comodatos),
+-- e cmd_v_mapa_clientes usa essa função no CTE loc.

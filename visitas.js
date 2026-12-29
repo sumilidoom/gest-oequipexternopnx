@@ -44,7 +44,7 @@ async function vtCarregar() {
     ])
     vt.aprovador = !!apr.data
     const c = Object.fromEntries((cfg.data || []).map((x) => [x.chave, x.valor]))
-    vt.chave = (c.comodato_maps_key || '').trim()
+    vt.chaveCfg = (c.comodato_maps_key || '').trim()
     vt.maxDia = Number(c.visitas_max_dia) || 5
     vt.dias = String(c.visitas_dias || '1,2,3,4,5,6').split(',').map(Number).filter(Boolean)
     vt.tecnicos = tec.data || []
@@ -210,27 +210,125 @@ function vtDesenharClientes() {
 // ---------- Google Maps ----------
 function vtMapaIniciar() {
   if (vt.mapa) { vtMarcadores(); return }
-  if (!vt.chave) {
-    // mesma chave do Google usada no sistema de pendências (guardada no servidor)
-    $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><p class="sutil">Carregando o mapa do Google…</p></div>'
+  if (!vt.chaves) {
+    // mesmas chaves do Google do sistema de pendências (guardadas no servidor)
+    $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><p class="sutil">Carregando o mapa…</p></div>'
     if (vt.buscandoChave) return
     vt.buscandoChave = true
-    sb.functions.invoke('cmd-visitas', { body: { acao: 'config' } }).then(({ data, error }) => {
+    sb.functions.invoke('cmd-visitas', { body: { acao: 'config' } }).then(({ data }) => {
       vt.buscandoChave = false
-      if (error || !data?.maps_key) { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><h3>Mapa do Google</h3><p class="co-aviso">Não foi possível obter a chave do Google Maps. As rotas continuam sendo calculadas pelo Google no servidor.</p></div>'; return }
-      vt.chave = data.maps_key
+      vt.chaves = [...new Set([data?.maps_key, data?.maps_key_srv, vt.chaveCfg].filter(Boolean))]
+      let ruins = []; try { ruins = JSON.parse(localStorage.getItem('vt_chaves_recusadas') || '[]') } catch { /* sem armazenamento */ }
+      const boas = vt.chaves.filter((k) => !ruins.includes(k.slice(-6)))
+      vt.chaves = boas.length ? boas : vt.chaves
       vtMapaIniciar()
-    }).catch(() => { vt.buscandoChave = false })
+    }).catch(() => { vt.buscandoChave = false; vt.chaves = []; vtMapaIniciar() })
     return
   }
-  if (window.google?.maps) return vtMapaCriar()
-  window.vtMapsPronto = vtMapaCriar
-  window.gm_authFailure = () => { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><h3>Mapa do Google</h3><p class="co-aviso">O Google recusou mostrar o mapa neste endereço do sistema. A agenda, a localização dos clientes e o cálculo das rotas continuam funcionando pelo Google no servidor; use “Abrir no Google Maps” para ver o trajeto.</p></div>' }
+  vtMapaTentar(0)
+}
+// Tenta cada chave do Google; se o Google recusar todas neste endereço, abre o mapa alternativo (OpenStreetMap)
+// com tudo funcionando (rotas e localização continuam pelo Google no servidor).
+function vtMapaTentar(i) {
+  const chave = vt.chaves[i]
+  if (!chave) return vtMapaAlternativo()
+  vt.chave = chave
+  window.vtMapsPronto = () => { if (vt.chave === chave) vtMapaCriar() }
+  window.gm_authFailure = () => {
+    if (vt.chave !== chave) return
+    try { const r = JSON.parse(localStorage.getItem('vt_chaves_recusadas') || '[]'); r.push(chave.slice(-6)); localStorage.setItem('vt_chaves_recusadas', JSON.stringify([...new Set(r)])) } catch { /* sem armazenamento */ }
+    vtMapaResetar()
+    vtMapaTentar(i + 1)
+  }
   const s = document.createElement('script')
-  s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(vt.chave)}&libraries=geometry&language=pt-BR&region=BR&callback=vtMapsPronto&loading=async`
+  s.id = 'vt-gmaps-script'
+  s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(chave)}&libraries=geometry&language=pt-BR&region=BR&callback=vtMapsPronto&loading=async`
   s.async = true
-  s.onerror = () => aviso('Não foi possível carregar o Google Maps.', 8000)
+  s.onerror = () => { if (vt.chave === chave) { vtMapaResetar(); vtMapaTentar(i + 1) } }
   document.head.appendChild(s)
+}
+function vtMapaResetar() {
+  vt.chave = null; vt.mapa = null; vt.info = null
+  vt.marcadores = new Map(); vt.basesMk = []; vt.paradas = []; vt.linha = null; vtMarcadores.ajustou = false
+  document.querySelectorAll('script[src*="maps.googleapis.com"], #vt-gmaps-script').forEach((x) => x.remove())
+  try { delete window.google } catch { window.google = undefined }
+  const el = $('vt-mapa'); const novo = el.cloneNode(false); el.replaceWith(novo)
+}
+function vtMapaAlternativo() {
+  const pronto = () => { vtShimLeaflet(); vt.mapaAlternativo = true; vtMapaCriar() }
+  if (window.L) return pronto()
+  const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(css)
+  const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'
+  s.onload = pronto
+  s.onerror = () => { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><p class="co-aviso">Não foi possível carregar o mapa. A agenda e as rotas continuam funcionando.</p></div>' }
+  document.head.appendChild(s)
+}
+// Imita a parte do google.maps que a tela usa, desenhando com Leaflet + OpenStreetMap.
+function vtShimLeaflet() {
+  const L = window.L
+  const ll = (p) => (p && typeof p.lat === 'function' ? [p.lat(), p.lng()] : [Number(p.lat), Number(p.lng)])
+  const ev = (e) => ({ latLng: { lat: () => e.latlng.lat, lng: () => e.latlng.lng } })
+  const icone = (ic) => {
+    if (!ic) return new L.Icon.Default()
+    if (ic.url) { const a = ic.anchor || [8, 8]; return L.icon({ iconUrl: ic.url, iconSize: [a[0] * 2, a[1] * 2], iconAnchor: a, popupAnchor: [0, -a[1]] }) }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="-14 -16 28 28"><path d="${ic.path}" fill="${ic.fillColor || '#d9822b'}" stroke="${ic.strokeColor || '#1a1410'}" stroke-width="${ic.strokeWeight || 1.5}"/></svg>`
+    return L.divIcon({ html: svg, className: 'vt-leaf-ic', iconSize: [28, 28], iconAnchor: [14, 16] })
+  }
+  class Mapa {
+    constructor(el, o) {
+      this.l = L.map(el, { zoomControl: true }).setView(ll(o.center), o.zoom || 11)
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(this.l)
+    }
+    addListener(n, fn) { this.l.on(n, (e) => fn(ev(e))) }
+    fitBounds(b, pad) { if (b.pts.length) this.l.fitBounds(L.latLngBounds(b.pts), { padding: [pad || 20, pad || 20] }) }
+    panTo(p) { this.alvo = ll(p); this.l.setView(this.alvo, this.l.getZoom(), { animate: false }) }
+    setZoom(z) { this.l.setView(this.alvo || this.l.getCenter(), z, { animate: false }); this.alvo = null }
+    getZoom() { return this.l.getZoom() }
+  }
+  class Marcador {
+    constructor(o) { this.m = L.marker(ll(o.position), { icon: icone(o.icon), title: o.title || '', zIndexOffset: (o.zIndex || 0) * 100 }); if (o.map) this.m.addTo(o.map.l) }
+    setPosition(p) { this.m.setLatLng(ll(p)) }
+    setIcon(ic) { this.m.setIcon(icone(ic)) }
+    setZIndex(z) { this.m.setZIndexOffset((z || 0) * 100) }
+    setMap(m) { if (m) this.m.addTo(m.l); else this.m.remove() }
+    addListener(n, fn) { this.m.on(n, () => fn()) }
+  }
+  class Balao {
+    constructor() { this.p = L.popup({ maxWidth: 320 }); this.cb = [] }
+    setContent(h) { this.p.setContent(h) }
+    setPosition(p) { this.p.setLatLng(ll(p)) }
+    open(o) { this.p.openOn(o.map.l); const cb = this.cb; this.cb = []; setTimeout(() => cb.forEach((f) => f()), 0) }
+    close() { this.p.remove() }
+  }
+  class Limites { constructor() { this.pts = [] } extend(p) { this.pts.push(ll(p)) } isEmpty() { return !this.pts.length } }
+  class Linha {
+    constructor(o) { this.l = L.polyline(o.path.map(ll), { color: o.strokeColor, opacity: o.strokeOpacity ?? 0.9, weight: o.strokeWeight || 5 }); if (o.map) this.l.addTo(o.map.l) }
+    setMap(m) { if (m) this.l.addTo(m.l); else this.l.remove() }
+  }
+  const decodificar = (str) => {
+    const r = []; let i = 0, lat = 0, lng = 0
+    while (i < str.length) {
+      for (const k of [0, 1]) {
+        let b, sh = 0, v = 0
+        do { b = str.charCodeAt(i++) - 63; v |= (b & 31) << sh; sh += 5 } while (b >= 32)
+        const d = v & 1 ? ~(v >> 1) : v >> 1
+        if (k === 0) lat += d; else lng += d
+      }
+      r.push({ lat: lat / 1e5, lng: lng / 1e5 })
+    }
+    return r
+  }
+  window.google = { maps: {
+    Map: Mapa, Marker: Marcador, InfoWindow: Balao, LatLngBounds: Limites, Polyline: Linha, Point: function (x, y) { return [x, y] },
+    TravelMode: { DRIVING: 'DRIVING' },
+    geometry: { encoding: { decodePath: decodificar } },
+    Geocoder: class { geocode() { return Promise.reject(new Error('use a localização pelo servidor')) } },
+    DirectionsService: class { route() { return Promise.reject(new Error('sem Directions no mapa alternativo')) } },
+    event: {
+      trigger: (m, n) => { if (n === 'resize' && m?.l) m.l.invalidateSize() },
+      addListenerOnce: (o, n, fn) => { if (o instanceof Balao) o.cb.push(fn) },
+    },
+  } }
 }
 function vtMapaCriar() {
   vt.mapa = new google.maps.Map($('vt-mapa'), {
@@ -247,6 +345,7 @@ function vtMapaCriar() {
   vtMarcadores()
   vtBases()
   vtDesenharClientes()
+  if (vt.mapaAlternativo) setTimeout(() => google.maps.event.trigger(vt.mapa, 'resize'), 100)
 }
 function vtIcone(cor, txt, grande) {
   const r = grande ? 13 : 7
@@ -389,7 +488,7 @@ function vtPainelRota() {
     ${semGeo.length ? `<p class="co-aviso">⚠ ${semGeo.length} cliente(s) sem localização ficam fora da rota.</p>` : ''}
     <ol class="vt-paradas">
       <li class="base">Saída: ${esc(t?.base_endereco || 'base do técnico')}</li>
-      ${l.map((v) => `<li data-visita="${v.id}"><b>${esc(v.cliente)}</b> <span class="sutil">${esc(VT_TIPOS[v.tipo])}${v.status === 'CONCLUIDA' ? ' · concluída' : ''}</span>${v.endereco ? `<br><span class="sutil">${esc(v.endereco)}</span>` : ''}</li>`).join('')}
+      ${l.map((v, k) => `<li data-visita="${v.id}" value="${k + 1}"><b>${esc(v.cliente)}</b> <span class="sutil">${esc(VT_TIPOS[v.tipo])}${v.status === 'CONCLUIDA' ? ' · concluída' : ''}</span>${v.endereco ? `<br><span class="sutil">${esc(v.endereco)}</span>` : ''}</li>`).join('')}
       <li class="base">Volta para a base</li>
     </ol>
     <div class="linha-botoes">

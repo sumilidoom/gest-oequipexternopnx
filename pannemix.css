@@ -400,3 +400,8 @@ button.perigo { color: var(--bordo-claro); }
 .vt-tec-form { border: 1px solid var(--linha); border-radius: 10px; padding: 4px 12px 10px; margin-bottom: 10px; }
 .vt-tec-form input[type=color] { height: 38px; padding: 2px; }
 @media (max-width: 1100px) { .vt-topo { grid-template-columns: 1fr; } .vt-lado { max-height: none; } #vt-mapa { height: 420px; } }
+/* mapa alternativo (Leaflet) quando o Google recusa a chave neste endereço */
+#vt-mapa { isolation: isolate; }
+.vt-leaf-ic { background: none; border: 0; }
+#vt-mapa .leaflet-popup-content { margin: 10px 12px; color: #1a1410; }
+#vt-mapa .leaflet-popup-content b { color: #1a1410; }
