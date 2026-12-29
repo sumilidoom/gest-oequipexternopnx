@@ -30,13 +30,16 @@ const vtMes = (s) => { const t = vtData(s).toLocaleDateString('pt-BR', { month: 
 const vtKm = (m) => (m == null ? '' : `${(m / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} km`)
 const vtTempo = (s) => { if (s == null) return ''; const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min` }
 
+const VT_TEC_COLS = 'id, nome, telefone, cor, base_endereco, base_lat, base_lng, ativo, login, tem_pin, ultimo_acesso'
+const VT_APP_TEC = location.origin + location.pathname.replace(/[^/]*$/, '') + 'tecnico.html'
+
 // ---------- carregar ----------
 async function vtCarregar() {
   try {
     const [apr, cfg, tec, cli, vis, rot, esc_] = await Promise.all([
       sb.rpc('cmd_eh_aprovador'),
       sb.from('cmd_config').select('chave, valor').in('chave', ['comodato_maps_key', 'visitas_max_dia', 'visitas_dias']),
-      sb.from('cmd_tecnicos_manut').select('*').order('nome'),
+      sb.from('cmd_tecnicos_manut').select(VT_TEC_COLS).order('nome'),
       buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome')),
       buscarTudo(() => sb.from('cmd_v_visitas').select('*').or(`status.in.(PENDENTE,AGENDADA),data.gte.${vtSomar(vtHoje(), -62)}`).order('data').order('ordem')),
       sb.from('cmd_rotas').select('*').gte('data', vtSomar(vtHoje(), -62)),
@@ -451,7 +454,7 @@ async function vtLocalizarServidor(manual) {
     if (error) throw error
     if (data?.localizados || manual) {
       vt.clientes = await buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome'))
-      const tec = await sb.from('cmd_tecnicos_manut').select('*').order('nome'); if (tec.data) vt.tecnicos = tec.data
+      const tec = await sb.from('cmd_tecnicos_manut').select(VT_TEC_COLS).order('nome'); if (tec.data) vt.tecnicos = tec.data
       vtResumo(); vtDesenharClientes(); if (vt.mapa) { vtMarcadores(); vtBases() }
     }
     if (manual) aviso(`${data?.localizados || 0} cliente(s) localizados no Google${data?.nao_encontrados ? `; ${data.nao_encontrados} não encontrados (use “Corrigir posição”)` : ''}.`, 8000)
@@ -796,19 +799,36 @@ function vtTecnicos() {
       <label>Endereço de saída <input data-c="base_endereco" value="${esc(t.base_endereco || '')}" ${vt.aprovador ? '' : 'disabled'}></label>
       <label class="check"><input type="checkbox" data-c="ativo" ${t.ativo ? 'checked' : ''} ${vt.aprovador ? '' : 'disabled'}> Ativo</label>
       <span class="sutil">${t.base_lat != null ? 'Saída localizada no mapa.' : 'Saída ainda não localizada (o mapa localiza ao abrir).'}</span>
+      ${vt.aprovador ? `<div class="vt-acesso">
+        <b>Acesso pelo celular</b> <span class="sutil">${t.tem_pin ? 'PIN definido' + (t.ultimo_acesso ? ' · último acesso ' + new Date(t.ultimo_acesso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ' · ainda não entrou') : 'sem PIN: defina para liberar'}</span>
+        <div class="ut-campos">
+          <label>Usuário <input data-c="login" value="${esc(t.login || t.nome)}" autocapitalize="characters"></label>
+          <label>${t.tem_pin ? 'Novo PIN (deixe vazio para manter)' : 'PIN (4 a 8 números)'} <input data-c="pin" inputmode="numeric" maxlength="8" placeholder="••••"></label>
+        </div>
+        <div class="linha-botoes"><button type="button" class="secundario" data-enviar-acesso="${t.id}" ${t.telefone ? '' : 'disabled title="Cadastre o telefone"'}>Enviar link pelo WhatsApp</button></div>
+      </div>` : ''}
     </div>`).join('')}
+    <p class="sutil">Os técnicos entram pelo celular em <a href="${VT_APP_TEC}" target="_blank">${VT_APP_TEC.replace(/^https?:\/\//, '')}</a> com o usuário e o PIN.</p>
     ${vt.aprovador ? `<div class="linha-botoes"><button class="secundario" id="vt-tec-novo">+ Técnico</button></div>
       <h3>Agenda</h3>
       <div class="ut-campos"><label>Máximo de visitas por técnico/dia <input type="number" id="vt-max" min="1" max="20" value="${vt.maxDia}"></label></div>
       <div class="linha-botoes">${[1, 2, 3, 4, 5, 6].map((d) => `<label class="check"><input type="checkbox" data-dia="${d}" ${vt.dias.includes(d) ? 'checked' : ''}> ${VT_DIAS[d]}</label>`).join('')}</div>
       <div class="linha-botoes ut-acoes"><button id="vt-tec-salvar">Salvar</button></div>` : ''}`)
+  document.querySelectorAll('[data-enviar-acesso]').forEach((b) => b.addEventListener('click', () => {
+    const t = vt.tecnicos.find((x) => x.id === Number(b.dataset.enviarAcesso))
+    const el = b.closest('.vt-tec-form')
+    const login = el.querySelector('[data-c=login]').value.trim().toUpperCase() || t.login
+    const fone = String(t.telefone || '').replace(/\D/g, '')
+    const txt = `Olá, ${t.nome}! Sua escala de visitas técnicas da Pannemix fica aqui: ${VT_APP_TEC}\nUsuário: ${login}\nO PIN eu te passo pessoalmente.\nDica: no celular, toque em "Adicionar à tela inicial" para abrir como aplicativo.`
+    window.open(`https://wa.me/${fone.length <= 11 ? '55' + fone : fone}?text=${encodeURIComponent(txt)}`, '_blank')
+  }))
   const novo = $('vt-tec-novo')
   if (novo) novo.addEventListener('click', async () => {
     const nome = prompt('Nome do técnico:')
     if (!nome) return
     const { error } = await sb.rpc('cmd_tecnico_salvar', { p: { nome, base_endereco: vt.tecnicos[0]?.base_endereco || '' } })
     if (error) return vtErro(error)
-    const { data } = await sb.from('cmd_tecnicos_manut').select('*').order('nome'); vt.tecnicos = data || []
+    const { data } = await sb.from('cmd_tecnicos_manut').select(VT_TEC_COLS).order('nome'); vt.tecnicos = data || []
     vtTecnicos()
   })
   const salvar = $('vt-tec-salvar')
@@ -822,6 +842,12 @@ function vtTecnicos() {
         const { error } = await sb.rpc('cmd_tecnico_salvar', { p: { id: t.id, nome: g('nome').value, telefone: g('telefone').value, cor: g('cor').value,
           base_endereco: g('base_endereco').value, base_lat: endMudou ? '' : t.base_lat, base_lng: endMudou ? '' : t.base_lng, ativo: g('ativo').checked } })
         if (error) throw error
+        const login = g('login')?.value.trim().toUpperCase()
+        const pin = g('pin')?.value.trim()
+        if (login && (pin || login !== (t.login || ''))) {
+          const r = await sb.rpc('cmd_tecnico_definir_acesso', { p_id: t.id, p_login: login, p_pin: pin || null })
+          if (r.error) throw r.error
+        }
       }
       const dias = [...document.querySelectorAll('[data-dia]')].filter((c) => c.checked).map((c) => c.dataset.dia).join(',')
       const max = Math.max(1, Math.min(20, Number($('vt-max').value) || 5))

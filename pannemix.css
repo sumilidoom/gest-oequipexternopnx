@@ -405,3 +405,7 @@ button.perigo { color: var(--bordo-claro); }
 .vt-leaf-ic { background: none; border: 0; }
 #vt-mapa .leaflet-popup-content { margin: 10px 12px; color: #1a1410; }
 #vt-mapa .leaflet-popup-content b { color: #1a1410; }
+.vt-acesso { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--linha); border-radius: 10px; }
+.vt-acesso .ut-campos { margin-top: 6px; }
+.vt-tec-form label.check { display: inline-flex; align-items: center; gap: 8px; margin: 10px 0 4px; width: auto; }
+.vt-tec-form label.check input { width: auto; margin: 0; }

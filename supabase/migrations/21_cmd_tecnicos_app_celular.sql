@@ -1,0 +1,10 @@
+-- 21: app dos técnicos no celular (tecnico.html). Aplicada como 21_cmd_tecnicos_app_celular, 21b_cmd_tecnicos_app_ajustes, 21c_cmd_tecnicos_tem_pin.
+-- cmd_tecnicos_manut: login, pin_hash (bcrypt via extensions.crypt), pin_tentativas, pin_bloqueado_ate (5 erros = 15 min), user_id, ultimo_acesso, tem_pin (gerada).
+-- pin_hash não é legível pela tela: select liberado só por coluna (id, nome, telefone, cor, base_*, ativo, login, tem_pin, ultimo_acesso).
+-- Funções:
+--   cmd_tecnico_atual()                       técnico da sessão (app_metadata.sistema = 'comodatos_tecnico', tecnico_id, user_id conferido)
+--   cmd_tecnico_definir_acesso(id, login, pin) só aprovador
+--   cmd_tecnico_conferir_pin(login, pin)       só service_role (função cmd-tecnico-login)
+--   cmd_tec_eu(), cmd_tec_minhas_visitas(ini, fim) -> {visitas, rotas}, cmd_tec_visita_status(id, CONCLUIDA|NAO_REALIZADA, texto)
+--   cmd_tec_locais_geo() passa a valer também para o técnico logado.
+-- O técnico não tem acesso aos demais dados dos comodatos (cmd_tem_acesso() é falso para ele).

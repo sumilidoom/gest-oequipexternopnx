@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#14100d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Visitas Pannemix" />
+  <title>Minhas visitas · Pannemix</title>
+  <link rel="manifest" href="tecnico.webmanifest" />
+  <link rel="icon" href="tecnico-icone.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="tecnico-icone.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Yellowtail&display=swap" />
+  <link rel="stylesheet" href="tecnico.css" />
+</head>
+<body>
+  <section id="t-login" class="t-login oculto">
+    <form id="t-form" class="t-cartao">
+      <div class="t-marca">Pannemix</div>
+      <p class="t-sub">Visitas técnicas</p>
+      <label>Usuário <input id="t-usuario" required autocomplete="username" autocapitalize="characters" spellcheck="false" /></label>
+      <label>PIN <input id="t-pin" required type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" /></label>
+      <button type="submit">Entrar</button>
+      <p id="t-erro" class="t-erro"></p>
+    </form>
+  </section>
+
+  <section id="t-app" class="oculto">
+    <header class="t-topo">
+      <div><span class="t-ola">Olá,</span> <b id="t-nome"></b></div>
+      <div class="t-topo-bt">
+        <button class="t-icone" id="t-atualizar" title="Atualizar" aria-label="Atualizar">⟳</button>
+        <button class="t-sair" id="t-sair">Sair</button>
+      </div>
+    </header>
+    <nav class="t-modos" id="t-modos">
+      <button data-modo="dia" class="ativo">Dia</button>
+      <button data-modo="semana">Semana</button>
+      <button data-modo="mes">Mês</button>
+    </nav>
+    <div class="t-periodo">
+      <button class="t-icone" id="t-ant" aria-label="Anterior">‹</button>
+      <button class="t-periodo-txt" id="t-periodo" title="Voltar para hoje"></button>
+      <button class="t-icone" id="t-prox" aria-label="Próximo">›</button>
+    </div>
+    <main id="t-conteudo"></main>
+  </section>
+
+  <div id="t-folha" class="t-folha oculto"><div class="t-folha-caixa" id="t-folha-caixa"></div></div>
+  <div id="t-aviso" class="t-aviso oculto"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="tecnico.js"></script>
+</body>
+</html>

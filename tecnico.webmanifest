@@ -1,0 +1,12 @@
+{
+  "name": "Visitas técnicas Pannemix",
+  "short_name": "Visitas",
+  "start_url": "tecnico.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14100d",
+  "theme_color": "#14100d",
+  "icons": [
+    { "src": "tecnico-icone.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
