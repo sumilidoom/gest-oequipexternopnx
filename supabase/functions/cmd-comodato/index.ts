@@ -275,6 +275,30 @@ async function chavesRemessa(oc: any, c: any) {
   }
 }
 
+// Observacao da nota, no padrao do comercial:
+//   CLIENTE: RETORNO PARCIAL DE 1 UND FREEZER ... .
+//   DATA: 29/12/2026
+//   REF NF: 225415
+//   CHAVE: 2326...
+// Retorno TOTAL quando o cliente fica sem nenhum equipamento depois dele; senao PARCIAL.
+async function observacaoNota(oc: any, mov: 'REMESSA' | 'RETORNO', itens: any[], chaveRef: string | null) {
+  const qtdFmt = (n: number) => (Number.isInteger(n) ? String(n) : String(n).replace('.', ','))
+  const desc = itens.map((i: any) => `${qtdFmt(Number(i.qtd))} UND ${String(i.descricao || '').trim()}`).join(', ')
+  let acao = 'REMESSA EM COMODATO'
+  if (mov === 'RETORNO') {
+    const { data: saldo } = await db.from('cmd_v_saldo').select('saldo').eq('codparc', oc.codparc).gt('saldo', 0)
+    const total = (saldo || []).reduce((t: number, x: any) => t + Number(x.saldo || 0), 0)
+    const volta = itens.reduce((t: number, i: any) => t + Number(i.qtd || 0), 0)
+    acao = total - volta <= 0 ? 'RETORNO TOTAL' : 'RETORNO PARCIAL'
+  }
+  const linhas = [`${String(oc.cliente || '').trim()}: ${acao} DE ${desc}.`, `DATA: ${hojeBR()}`]
+  if (chaveRef) {
+    linhas.push(`REF NF: ${Number(chaveRef.slice(25, 34))}`) // nNF: posicoes 26 a 34 da chave
+    linhas.push(`CHAVE: ${chaveRef}`)
+  }
+  return linhas.join('\n').toUpperCase()
+}
+
 async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnType<typeof config>>, user: string) {
   const itens = (oc.itens || []).filter((i: any) => i.movimento === (mov === 'REMESSA' ? 'ENTREGAR' : 'RECOLHER'))
   if (!itens.length) return null
@@ -350,10 +374,7 @@ async function gerarNota(oc: any, mov: 'REMESSA' | 'RETORNO', c: Awaited<ReturnT
         WHERE C.NUNOTA = (SELECT MAX(X.NUNOTA) FROM TGFCAB X WHERE X.CODTIPOPER = ${inteiro(top)} AND X.STATUSNOTA = 'L')`)
       if (tv[0]?.CODTIPVENDA != null) { cfgParc.CODTIPVENDA = tv[0].CODTIPVENDA; cfgParc.DHALTER = tv[0].DH }
     }
-    const plaquetas = itens.flatMap((i: any) => (i.bens || []).map((b: any) => b.codbem))
-    const obs = `OC-${String(oc.id).padStart(4, '0')} ${mov === 'REMESSA' ? 'REMESSA EM COMODATO' : 'RETORNO DE COMODATO'}${oc.tipo === 'TROCA' ? ' (TROCA)' : ''} - ${oc.cliente}.`
-      + (plaquetas.length ? ` PLAQUETAS: ${plaquetas.join(', ')}.` : '')
-      + ` SOLICITADO POR ${oc.solicitante || oc.criado_por}, APROVADO POR ${oc.aprovado_por || user}. GERADO PELO SISTEMA DE COMODATOS.`
+    const obs = await observacaoNota(oc, mov, itens, chaveRef)
     const cab: Record<string, unknown> = {
       NUNOTA: v(reaproveitar ?? ''), CODEMP: v(c.codemp), CODPARC: v(oc.codparc), TIPMOV: v(t.TIPMOV), CODTIPOPER: v(top), DHTIPOPER: v(t.DH),
       NUMNOTA: v(0), SERIENOTA: v(1), DTNEG: v(`${hojeBR()} 00:00:00`), CODNAT: v(c.codnat),
