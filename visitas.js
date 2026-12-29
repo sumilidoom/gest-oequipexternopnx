@@ -220,10 +220,7 @@ function vtMapaIniciar() {
     vt.buscandoChave = true
     sb.functions.invoke('cmd-visitas', { body: { acao: 'config' } }).then(({ data }) => {
       vt.buscandoChave = false
-      vt.chaves = [...new Set([data?.maps_key, data?.maps_key_srv, vt.chaveCfg].filter(Boolean))]
-      let ruins = []; try { ruins = JSON.parse(localStorage.getItem('vt_chaves_recusadas') || '[]') } catch { /* sem armazenamento */ }
-      const boas = vt.chaves.filter((k) => !ruins.includes(k.slice(-6)))
-      vt.chaves = boas.length ? boas : vt.chaves
+      vt.chaves = [...new Set([data?.maps_key, vt.chaveCfg].filter(Boolean))]
       vtMapaIniciar()
     }).catch(() => { vt.buscandoChave = false; vt.chaves = []; vtMapaIniciar() })
     return
@@ -236,10 +233,15 @@ function vtMapaTentar(i) {
   const chave = vt.chaves[i]
   if (!chave) return vtMapaAlternativo()
   vt.chave = chave
+  if (!vtMapaTentar.ouvindo) {
+    // guarda o motivo que o Google escreve no console quando recusa a chave
+    vtMapaTentar.ouvindo = true
+    const original = console.error.bind(console)
+    console.error = (...x) => { const m = /Google Maps JavaScript API error: (\w+)/.exec(x.join(' ')); if (m) vt.erroGoogle = m[1]; original(...x) }
+  }
   window.vtMapsPronto = () => { if (vt.chave === chave) vtMapaCriar() }
   window.gm_authFailure = () => {
     if (vt.chave !== chave) return
-    try { const r = JSON.parse(localStorage.getItem('vt_chaves_recusadas') || '[]'); r.push(chave.slice(-6)); localStorage.setItem('vt_chaves_recusadas', JSON.stringify([...new Set(r)])) } catch { /* sem armazenamento */ }
     vtMapaResetar()
     vtMapaTentar(i + 1)
   }
@@ -348,6 +350,7 @@ function vtMapaCriar() {
   vtMarcadores()
   vtBases()
   vtDesenharClientes()
+  $('vt-mapa-aviso').textContent = vt.mapaAlternativo ? `Mapa provisório: o Google ainda não liberou este site na chave${vt.erroGoogle ? ' (' + vt.erroGoogle + ')' : ''}.` : ''
   if (vt.mapaAlternativo) setTimeout(() => google.maps.event.trigger(vt.mapa, 'resize'), 100)
 }
 function vtIcone(cor, txt, grande) {

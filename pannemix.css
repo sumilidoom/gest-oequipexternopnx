@@ -409,3 +409,5 @@ button.perigo { color: var(--bordo-claro); }
 .vt-acesso .ut-campos { margin-top: 6px; }
 .vt-tec-form label.check { display: inline-flex; align-items: center; gap: 8px; margin: 10px 0 4px; width: auto; }
 .vt-tec-form label.check input { width: auto; margin: 0; }
+#vt-mapa-aviso { position: absolute; top: 10px; right: 10px; z-index: 2; max-width: 60%; background: rgba(20,16,13,.88); color: var(--ouro); font-size: 12px; padding: 6px 10px; border-radius: 8px; }
+#vt-mapa-aviso:empty { display: none; }
