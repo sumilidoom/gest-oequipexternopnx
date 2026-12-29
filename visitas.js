@@ -606,121 +606,228 @@ function vtAbrirVisita(id) {
   const v = vt.visitas.find((x) => x.id === id)
   if (v) vtVisitaForm(v, {})
 }
+// Formulário em 3 passos: cliente → o que arrumar → quando e quem. Nada de campo obrigatório escondido:
+// sem dia escolhido, a visita fica em Demandas; com dia, já sugere o técnico mais livre.
+const VT_DEFEITOS = ['Não liga', 'Não gela', 'Não esquenta', 'Vazando', 'Fazendo barulho', 'Porta ou borracha', 'Resistência', 'Termostato', 'Quebrado']
 async function vtVisitaForm(v, padrao) {
-  const cliId = v?.cliente_id || padrao.cliente_id || null
   const st = v?.status || 'PENDENTE'
   const aberta = !v || ['PENDENTE', 'AGENDADA'].includes(st)
-  const f = { cliente_id: cliId, codparc: null, equipamentos: [...(v?.equipamentos || [])] }
-  coAbrirGaveta(`
-    <h2>${v ? `Visita #${v.id}` : 'Nova visita técnica'}</h2>
-    ${v ? `<p>${esc(v.cliente)} <span class="tag ${VT_STATUS[st][1]}">${VT_STATUS[st][0]}</span>${v.escala_id ? ' <span class="tag cinza">escala fixa</span>' : ''}</p>` : ''}
-    ${v ? '' : `<label>Cliente <div id="vtf-cli" class="ut-loja-sel"><span class="sutil">Escolha o cliente</span></div>
-      <input type="search" id="vtf-busca" placeholder="Nome ou código do cliente..."><div id="vtf-res" class="ut-resultados"></div></label>`}
-    <div class="ut-campos">
-      <label>Tipo <select id="vtf-tipo" ${aberta ? '' : 'disabled'}>${Object.entries(VT_TIPOS).map(([k, n]) => `<option value="${k}" ${(v?.tipo || padrao.tipo || 'CONSERTO') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      <label>Prioridade <select id="vtf-prio" ${aberta ? '' : 'disabled'}>${['NORMAL', 'ALTA', 'URGENTE'].map((p) => `<option ${(v?.prioridade || 'NORMAL') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
-    </div>
-    <div class="ut-campos">
-      <label>Técnico <select id="vtf-tec" ${aberta ? '' : 'disabled'}><option value="">— definir depois —</option>${vt.tecnicos.filter((t) => t.ativo || t.id === v?.tecnico_id).map((t) => `<option value="${t.id}" ${v?.tecnico_id === t.id ? 'selected' : ''}>${esc(t.nome)}</option>`).join('')}</select></label>
-      <label>Data da visita <input type="date" id="vtf-data" value="${v?.data || ''}" ${aberta ? '' : 'disabled'}></label>
-    </div>
-    <p class="sutil">Sem técnico e data, a visita entra em “Demandas” e pode ser distribuída por “Sugerir escala”.</p>
-    <h3>Equipamentos</h3><div id="vtf-equip"><p class="sutil">Escolha o cliente para ver os equipamentos dele.</p></div>
-    <label>Defeito / o que fazer <textarea id="vtf-defeito" rows="3" ${aberta ? '' : 'disabled'}>${esc(v?.defeito || '')}</textarea></label>
-    ${v?.solucao ? `<p><b>Solução:</b> ${esc(v.solucao)}</p>` : ''}
-    ${v?.concluido_por ? `<p class="sutil">Concluída por ${esc(v.concluido_por)} em ${new Date(v.concluido_em).toLocaleString('pt-BR')}</p>` : ''}
-    <div class="linha-botoes ut-acoes">
-      ${aberta ? `<button id="vtf-salvar">${v ? 'Salvar' : 'Criar visita'}</button>` : ''}
-      ${v && aberta ? '<button class="secundario" id="vtf-concluir">Concluir</button><button class="secundario" id="vtf-nao">Não realizada</button><button class="secundario perigo" id="vtf-cancelar">Cancelar visita</button>' : ''}
-      ${v && v.cliente_id ? '<button class="secundario" id="vtf-mapa">Ver no mapa</button>' : ''}
-    </div>
-    ${v ? `<p class="sutil">Criada por ${esc(v.criado_por || '')} em ${new Date(v.criado_em).toLocaleString('pt-BR')}${v.atualizado_por ? ` · alterada por ${esc(v.atualizado_por)}` : ''}</p>` : ''}`)
+  const f = {
+    cliente_id: v?.cliente_id || padrao.cliente_id || null, codparc: null, nome: v?.cliente || '', endereco: v?.endereco || '',
+    equipamentos: [...(v?.equipamentos || [])], tipo: v?.tipo || padrao.tipo || 'CONSERTO', prioridade: v?.prioridade || 'NORMAL',
+    tec: v?.tecnico_id || null, data: v?.data || null,
+  }
+  if (!v && f.cliente_id) { const c = vt.clientes.find((x) => x.id === f.cliente_id); f.nome = c?.nome || ''; f.codparc = c?.codparc || null; f.endereco = c?.endereco || '' }
+  const cod = () => v?.codparc || f.codparc
+  const temCliente = () => !!(f.cliente_id || f.codparc)
 
-  const desenharEquip = async () => {
-    if (!f.cliente_id && !f.codparc) return
-    const c = vt.clientes.find((x) => x.id === f.cliente_id)
-    const { data: bens } = f.cliente_id ? await sb.from('cmd_v_bens').select('codprod, codbem, produto').eq('cliente_id', f.cliente_id).eq('situacao', 'CLIENTE').order('codbem') : { data: [] }
-    const opcoes = [
-      ...(bens || []).map((b) => ({ codprod: b.codprod, codbem: b.codbem, descricao: b.produto })),
-      ...((c?.itens || []).filter((i) => !(bens || []).some((b) => b.codprod === i.codprod)).map((i) => ({ codprod: i.codprod, codbem: null, descricao: i.produto, qtd: i.qtd }))),
-    ]
-    const marcado = (o) => f.equipamentos.some((e) => e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null))
-    $('vtf-equip').innerHTML = opcoes.length ? opcoes.map((o, k) => `<label class="check"><input type="checkbox" data-k="${k}" ${marcado(o) ? 'checked' : ''} ${aberta ? '' : 'disabled'}>
-      ${esc(o.descricao)}${o.codbem ? ` <span class="chip">${esc(o.codbem)}</span>` : o.qtd ? ` <span class="sutil">(${num(o.qtd)} no cliente)</span>` : ''}</label>`).join('')
-      : '<p class="sutil">Nenhum equipamento da Pannemix registrado neste cliente.</p>'
-    document.querySelectorAll('#vtf-equip [data-k]').forEach((cb) => cb.addEventListener('change', () => {
-      const o = opcoes[Number(cb.dataset.k)]
-      f.equipamentos = f.equipamentos.filter((e) => !(e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null)))
-      if (cb.checked) f.equipamentos.push({ codprod: o.codprod, codbem: o.codbem, descricao: o.descricao })
-    }))
+  coAbrirGaveta(aberta ? `<div class="vf">
+    <h2>${v ? 'Visita técnica' : 'Nova visita'}</h2>
+    <section id="vf-cliente"></section>
+    ${v ? `<div class="vf-acoes" id="vf-acoes">
+      <button class="vf-ok" data-acao="CONCLUIDA">Concluir</button>
+      <button class="secundario" data-acao="PENDENTE">Não foi feita</button>
+      <button class="secundario" id="vf-mapa">Ver no mapa</button>
+    </div><div id="vf-motivo"></div>` : ''}
+    <div id="vf-corpo" class="${temCliente() ? '' : 'oculto'}">
+      <section><h4>O que precisa de atenção?</h4><div id="vf-equip" class="vf-lista"></div></section>
+      <section><h4>Qual o problema?</h4>
+        <div class="vf-pilulas" id="vf-defeitos">${VT_DEFEITOS.map((d) => `<button type="button" data-d="${d}">${d}</button>`).join('')}</div>
+        <textarea id="vf-defeito" rows="2" aria-label="Descrição do problema" placeholder="Se quiser, descreva melhor">${esc(v?.defeito || '')}</textarea></section>
+      <section><h4>Que dia?</h4><div class="vf-dias" id="vf-dias"></div><input type="date" id="vf-data" class="oculto" aria-label="Outra data"></section>
+      <section id="vf-quem"></section>
+      <section class="vf-duas">
+        <div><h4>Prioridade</h4><div class="vf-pilulas" id="vf-prio">${[['NORMAL', 'Normal'], ['ALTA', 'Alta'], ['URGENTE', 'Urgente']].map(([k, n]) => `<button type="button" data-v="${k}">${n}</button>`).join('')}</div></div>
+        <div><h4>Tipo de visita</h4><div class="vf-pilulas" id="vf-tipo">${Object.entries(VT_TIPOS).map(([k, n]) => `<button type="button" data-v="${k}">${n}</button>`).join('')}</div></div>
+      </section>
+      ${v ? `<p class="vf-rodape-info">Criada por ${esc(v.criado_por || '')} em ${new Date(v.criado_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} · <button type="button" class="vf-link" data-acao="CANCELADA">Cancelar esta visita</button></p>` : ''}
+      <footer class="vf-pe"><div id="vf-resumo"></div><button id="vf-salvar"></button></footer>
+    </div></div>` : `<div class="vf">
+    <h2>Visita técnica</h2>
+    <section id="vf-cliente"></section>
+    <dl class="vf-dados">
+      <dt>Situação</dt><dd><span class="tag ${VT_STATUS[st][1]}">${VT_STATUS[st][0]}</span></dd>
+      <dt>Visita</dt><dd>${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.data ? ' · ' + dataBR(v.data) : ''}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}</dd>
+      ${f.equipamentos.length ? `<dt>Equipamentos</dt><dd>${f.equipamentos.map((e) => esc(e.descricao || '') + (e.codbem ? ` <span class="chip">${esc(e.codbem)}</span>` : '')).join('<br>')}</dd>` : ''}
+      ${v.defeito ? `<dt>Problema</dt><dd>${esc(v.defeito)}</dd>` : ''}
+      ${v.solucao ? `<dt>O que foi feito</dt><dd>${esc(v.solucao)}</dd>` : ''}
+      ${v.concluido_por ? `<dt>Concluída por</dt><dd>${esc(v.concluido_por)} em ${new Date(v.concluido_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</dd>` : ''}
+    </dl></div>`)
+  $('co-gaveta').classList.add('estreita')
+
+  // ----- cliente -----
+  const cartaoCliente = () => {
+    $('vf-cliente').innerHTML = `<div class="vf-cli"><div><b>${esc(f.nome)}</b><span>${[cod() ? 'cód. ' + cod() : '', f.endereco].filter(Boolean).map(esc).join(' · ')}</span></div>
+      ${v ? '' : '<button type="button" class="vf-link" id="vf-trocar">Trocar</button>'}</div>`
+    const t = $('vf-trocar'); if (t) t.addEventListener('click', buscaCliente)
   }
-  if (!v && cliId) {
-    const c = vt.clientes.find((x) => x.id === cliId)
-    $('vtf-cli').innerHTML = `<b>${esc(c?.nome || '')}</b> <span class="sutil">${c?.codparc ? 'cód. ' + c.codparc : ''}</span>`
+  const escolher = (p) => {
+    const c = vt.clientes.find((x) => x.id === p.cliente_id)
+    if (p.cliente_id !== f.cliente_id || p.codparc !== f.codparc) f.equipamentos = []
+    f.cliente_id = p.cliente_id; f.codparc = p.codparc; f.nome = p.nome; f.endereco = c?.endereco || ''
+    cartaoCliente(); $('vf-corpo').classList.remove('oculto'); equipamentos(); pe()
   }
-  desenharEquip()
-  if (!v) {
-    let tmr
-    $('vtf-busca').addEventListener('input', (ev) => {
+  function buscaCliente() {
+    $('vf-corpo').classList.add('oculto')
+    $('vf-cliente').innerHTML = `<h4>Qual cliente?</h4><input type="search" id="vtf-busca" aria-label="Buscar cliente" placeholder="Digite o nome ou o código" autocomplete="off"><div id="vtf-res" class="vf-lista"></div>`
+    const inp = $('vtf-busca'); let tmr, vez = 0, todos = []
+    setTimeout(() => inp.focus(), 60)
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && todos.length) { ev.preventDefault(); escolher(todos[0]) } })
+    inp.addEventListener('input', () => {
       clearTimeout(tmr)
       tmr = setTimeout(async () => {
-        const termo = ev.target.value.trim().toUpperCase()
-        if (termo.length < 2) { $('vtf-res').innerHTML = ''; return }
-        const locais = vt.clientes.filter((c) => String(c.nome).toUpperCase().includes(termo) || String(c.codparc) === termo).slice(0, 12)
-          .map((c) => ({ cliente_id: c.id, codparc: c.codparc, nome: c.nome }))
-        let sk = []
-        if (locais.length < 5) sk = ((await sb.rpc('cmd_buscar_parceiro', { p_termo: termo })).data || []).filter((p) => !locais.some((l) => l.codparc === p.codparc))
-          .slice(0, 8).map((p) => ({ cliente_id: p.cliente_id || null, codparc: p.codparc, nome: p.nome }))
-        $('vtf-res').innerHTML = [...locais, ...sk].map((p, k) => `<button class="secundario" data-k="${k}">${esc(p.nome)} <span class="sutil">${p.codparc || ''}</span></button>`).join('') || '<span class="sutil">Nada encontrado.</span>'
-        const todos = [...locais, ...sk]
-        document.querySelectorAll('#vtf-res [data-k]').forEach((b) => b.addEventListener('click', () => {
-          const p = todos[Number(b.dataset.k)]
-          f.cliente_id = p.cliente_id; f.codparc = p.codparc; f.equipamentos = []
-          $('vtf-cli').innerHTML = `<b>${esc(p.nome)}</b> <span class="sutil">${p.codparc ? 'cód. ' + p.codparc : ''}</span>`
-          $('vtf-res').innerHTML = ''; $('vtf-busca').value = ''
-          desenharEquip()
-        }))
-      }, 250)
+        const n = ++vez, termo = inp.value.trim().toUpperCase()
+        const box = $('vtf-res')
+        if (termo.length < 2) { todos = []; if (box) box.innerHTML = ''; return }
+        const locais = vt.clientes.filter((c) => String(c.nome).toUpperCase().includes(termo) || String(c.codparc) === termo)
+          .sort((a, b) => !String(a.nome).toUpperCase().startsWith(termo) - !String(b.nome).toUpperCase().startsWith(termo)).slice(0, 8)
+          .map((c) => ({ cliente_id: c.id, codparc: c.codparc, nome: c.nome, info: c.endereco }))
+        const sk = locais.length < 5 ? ((await sb.rpc('cmd_buscar_parceiro', { p_termo: termo })).data || []).filter((p) => !locais.some((l) => l.codparc === p.codparc))
+          .slice(0, 6).map((p) => ({ cliente_id: p.cliente_id || null, codparc: p.codparc, nome: p.nome, info: 'sem equipamento registrado' })) : []
+        if (n !== vez || !$('vtf-res')) return
+        todos = [...locais, ...sk]
+        $('vtf-res').innerHTML = todos.map((p, k) => `<button type="button" class="vf-item" data-k="${k}"><span><b>${esc(p.nome)}</b><small>${[p.codparc ? 'cód. ' + p.codparc : '', p.info].filter(Boolean).map(esc).join(' · ')}</small></span></button>`).join('') || '<p class="sutil">Nenhum cliente encontrado.</p>'
+        $('vtf-res').querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => escolher(todos[Number(b.dataset.k)])))
+      }, 200)
     })
   }
-  const salvar = $('vtf-salvar')
-  if (salvar) salvar.addEventListener('click', async () => {
-    if (!f.cliente_id && !f.codparc) return aviso('Escolha o cliente.')
-    const tec = $('vtf-tec').value, data = $('vtf-data').value
-    if ((tec && !data) || (!tec && data)) return aviso('Para agendar, informe o técnico e a data (ou deixe os dois vazios).')
-    if (data && !vt.dias.includes(vtDow(data)) && !confirm(`${dataBR(data)} é ${VT_DIAS_LONGO[vtDow(data)]}, fora dos dias de visita. Agendar mesmo assim?`)) return
-    if (tec && data && !v?.data) {
-      const n = vtVisitasDia(data, Number(tec)).filter((x) => x.id !== v?.id).length
-      if (n >= vt.maxDia && !confirm(`O técnico já tem ${n} visita(s) em ${dataBR(data)} (limite ${vt.maxDia}). Agendar mesmo assim?`)) return
+  if (temCliente()) cartaoCliente(); else buscaCliente()
+  if (!aberta) return
+
+  // ----- equipamentos -----
+  const mesmo = (e, o) => e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null)
+  async function equipamentos() {
+    const box = $('vf-equip'), cli = f.cliente_id
+    if (!temCliente()) return
+    const c = vt.clientes.find((x) => x.id === cli)
+    const { data: bens } = cli ? await sb.from('cmd_v_bens').select('codprod, codbem, produto').eq('cliente_id', cli).eq('situacao', 'CLIENTE').order('codbem') : { data: [] }
+    if (cli !== f.cliente_id || !box.isConnected) return
+    const ops = [
+      ...(bens || []).map((b) => ({ codprod: b.codprod, codbem: b.codbem, descricao: b.produto })),
+      ...(c?.itens || []).filter((i) => !(bens || []).some((b) => b.codprod === i.codprod)).sort((a, b) => a.qtd - b.qtd).map((i) => ({ codprod: i.codprod, codbem: null, descricao: i.produto, qtd: i.qtd })),
+    ]
+    f.equipamentos.forEach((e) => { if (!ops.some((o) => mesmo(e, o))) ops.unshift(e) })
+    ops.sort((a, b) => f.equipamentos.some((e) => mesmo(e, b)) - f.equipamentos.some((e) => mesmo(e, a)))
+    const curto = ops.length > 6 ? Math.max(5, f.equipamentos.length) : ops.length
+    box.innerHTML = ops.map((o, k) => `<button type="button" class="vf-item marca ${k >= curto ? 'oculto' : ''}" data-k="${k}" aria-pressed="${f.equipamentos.some((e) => mesmo(e, o))}"><i></i><span><b>${esc(o.descricao)}</b>
+      <small>${o.codbem ? 'Plaqueta ' + esc(o.codbem) : o.qtd ? `${num(o.qtd)} no cliente` : ''}</small></span></button>`).join('') || '<p class="sutil">Nenhum equipamento registrado neste cliente. Descreva abaixo.</p>'
+    if (curto < ops.length) {
+      box.insertAdjacentHTML('beforeend', `<button type="button" class="vf-link" id="vf-mais">Ver todos os ${ops.length} equipamentos</button>`)
+      $('vf-mais').addEventListener('click', (ev) => { box.querySelectorAll('.oculto').forEach((x) => x.classList.remove('oculto')); ev.currentTarget.remove() })
     }
-    salvar.disabled = true
+    box.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => {
+      const o = ops[Number(b.dataset.k)], liga = b.getAttribute('aria-pressed') !== 'true'
+      b.setAttribute('aria-pressed', liga)
+      f.equipamentos = f.equipamentos.filter((e) => !mesmo(e, o))
+      if (liga) f.equipamentos.push({ codprod: o.codprod, codbem: o.codbem, descricao: o.descricao })
+    }))
+  }
+  equipamentos()
+
+  // ----- problema -----
+  const txt = $('vf-defeito')
+  const linhas = () => txt.value.split(/[,\n]/).map((x) => x.trim()).filter(Boolean)
+  const pintarDefeitos = () => document.querySelectorAll('#vf-defeitos button').forEach((b) => b.setAttribute('aria-pressed', linhas().includes(b.dataset.d)))
+  document.querySelectorAll('#vf-defeitos button').forEach((b) => b.addEventListener('click', () => {
+    const d = b.dataset.d
+    if (linhas().includes(d)) txt.value = txt.value.split('\n').map((l) => l.split(',').map((x) => x.trim()).filter((x) => x && x !== d).join(', ')).filter(Boolean).join('\n')
+    else txt.value = txt.value.trim() ? `${txt.value.trim()}, ${d}` : d
+    pintarDefeitos()
+  }))
+  txt.addEventListener('input', pintarDefeitos); pintarDefeitos()
+
+  // ----- dia e técnico -----
+  const tecs = vt.tecnicos.filter((t) => t.ativo || t.id === v?.tecnico_id)
+  const carga = (d, t) => vtVisitasDia(d, t).filter((x) => x.id !== v?.id && !['CANCELADA', 'NAO_REALIZADA'].includes(x.status)).length
+  const nomeDia = (d) => (d === vtHoje() ? 'Hoje' : d === vtSomar(vtHoje(), 1) ? 'Amanhã' : VT_DIAS[vtDow(d)])
+  function dias() {
+    const l = []
+    for (let d = vtHoje(), k = 0; l.length < 6 && k < 30; d = vtSomar(d, 1), k++) if (vt.dias.includes(vtDow(d))) l.push(d)
+    if (f.data && !l.includes(f.data)) l.unshift(f.data)
+    $('vf-dias').innerHTML = `<button type="button" data-dia="" aria-pressed="${!f.data}"><b>Sem data</b><small>ver depois</small></button>`
+      + l.map((d) => `<button type="button" data-dia="${d}" aria-pressed="${f.data === d}"><b>${nomeDia(d)}</b><small>${d.slice(8)}/${d.slice(5, 7)}</small></button>`).join('')
+      + '<button type="button" data-dia="outra" aria-pressed="false"><b>Outra</b><small>data</small></button>'
+    document.querySelectorAll('#vf-dias button').forEach((b) => b.addEventListener('click', () => {
+      if (b.dataset.dia === 'outra') { const i = $('vf-data'); i.classList.remove('oculto'); i.focus(); try { i.showPicker() } catch { /* navegador sem seletor */ } return }
+      $('vf-data').classList.add('oculto'); marcarDia(b.dataset.dia || null)
+    }))
+  }
+  function marcarDia(d) {
+    f.data = d
+    // sugere o técnico mais livre no dia
+    if (d && !f.tec && tecs.length) f.tec = [...tecs].sort((a, b) => carga(d, a.id) - carga(d, b.id))[0].id
+    dias(); quem(); pe()
+  }
+  function quem() {
+    const box = $('vf-quem')
+    if (!f.data) { box.innerHTML = ''; return }
+    const n = f.tec ? carga(f.data, f.tec) : 0
+    box.innerHTML = `<h4>Quem vai?</h4><div class="vf-tecs">${tecs.map((t) => {
+      const c = carga(f.data, t.id)
+      return `<button type="button" data-t="${t.id}" aria-pressed="${f.tec === t.id}" style="--cor:${esc(t.cor)}"><i></i><span><b>${esc(t.nome)}</b><small>${c === 0 ? 'dia livre' : c >= vt.maxDia ? `dia cheio (${c} visitas)` : `${c} de ${vt.maxDia} visitas`}</small></span></button>`
+    }).join('')}</div>
+    ${n >= vt.maxDia ? `<p class="vf-alerta">Este técnico já está com o dia cheio. Dá para agendar mesmo assim.</p>` : ''}
+    ${!vt.dias.includes(vtDow(f.data)) ? `<p class="vf-alerta">${dataBR(f.data)} é ${VT_DIAS_LONGO[vtDow(f.data)]}, fora dos dias de visita.</p>` : ''}`
+    box.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => { f.tec = Number(b.dataset.t); quem(); pe() }))
+  }
+  $('vf-data').addEventListener('change', (ev) => { if (ev.target.value) { ev.target.classList.add('oculto'); marcarDia(ev.target.value) } })
+
+  // ----- prioridade e tipo -----
+  for (const [id, campo] of [['vf-prio', 'prioridade'], ['vf-tipo', 'tipo']]) {
+    const bs = [...document.querySelectorAll(`#${id} button`)]
+    const pintar = () => bs.forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === f[campo]))
+    bs.forEach((b) => b.addEventListener('click', () => { f[campo] = b.dataset.v; pintar() })); pintar()
+  }
+
+  // ----- rodapé -----
+  function pe() {
+    const t = tecs.find((x) => x.id === f.tec)
+    $('vf-resumo').innerHTML = f.data ? `<b>${esc(t?.nome || '')}</b><span>${nomeDia(f.data)}, ${dataBR(f.data)}</span>` : '<b>Sem data</b><span>fica em Demandas para agendar depois</span>'
+    $('vf-salvar').textContent = v ? 'Salvar' : f.data ? 'Agendar visita' : 'Salvar em Demandas'
+  }
+  dias(); quem(); pe()
+
+  $('vf-salvar').addEventListener('click', async (ev) => {
+    const bt = ev.currentTarget
+    if (!f.equipamentos.length && !txt.value.trim()) { txt.focus(); return aviso('Marque o equipamento ou descreva o problema.') }
+    if (f.data && !f.tec) return aviso('Escolha quem vai.')
+    bt.disabled = true
     const { error } = await sb.rpc('cmd_visita_salvar', { p: {
-      id: v?.id || null, cliente_id: f.cliente_id, codparc: f.codparc, tipo: $('vtf-tipo').value, prioridade: $('vtf-prio').value,
-      tecnico_id: tec || null, data: data || null, equipamentos: f.equipamentos, defeito: $('vtf-defeito').value,
+      id: v?.id || null, cliente_id: f.cliente_id, codparc: f.codparc, tipo: f.tipo, prioridade: f.prioridade,
+      tecnico_id: f.data ? f.tec : null, data: f.data, equipamentos: f.equipamentos, defeito: txt.value,
     } })
-    salvar.disabled = false
+    bt.disabled = false
     if (error) return vtErro(error)
-    aviso(v ? 'Visita salva.' : data ? 'Visita agendada.' : 'Visita criada em Demandas.')
+    aviso(v ? 'Visita salva.' : f.data ? 'Visita agendada.' : 'Visita salva em Demandas.')
     coFecharGaveta()
     await vtRecarregarDados()
-    if (tec && data && vt.rotas.some((r) => r.tecnico_id === Number(tec) && r.data === data)) vtCalcularRota(Number(tec), data, false).then(() => { vtCalendario(); vtMostrarRota() }).catch(() => {})
+    if (f.data && vt.rotas.some((r) => r.tecnico_id === f.tec && r.data === f.data)) vtCalcularRota(f.tec, f.data, false).then(() => { vtCalendario(); vtMostrarRota() }).catch(() => {})
   })
-  const statusBt = (id, status, pergunta) => {
-    const b = $(id); if (!b) return
-    b.addEventListener('click', async () => {
-      const txt = prompt(pergunta, '')
-      if (txt === null) return
-      const { error } = await sb.rpc('cmd_visita_status', { p_id: v.id, p_status: status, p_texto: txt })
-      if (error) return vtErro(error)
-      coFecharGaveta()
-      await vtRecarregarDados()
-      aviso(status === 'CONCLUIDA' ? 'Visita concluída.' : status === 'PENDENTE' ? 'Visita voltou para Demandas, para reagendar.' : 'Visita cancelada.')
-    })
+
+  // ----- concluir / não foi feita / cancelar -----
+  if (!v) return
+  const textos = {
+    CONCLUIDA: ['O que foi feito?', 'Ex.: trocado o termostato', 'Concluir visita', 'Visita concluída.', false],
+    PENDENTE: ['Por que não foi feita?', 'Ex.: loja fechada. A visita volta para Demandas.', 'Devolver para Demandas', 'Visita voltou para Demandas.', true],
+    CANCELADA: ['Por que cancelar?', 'Ex.: cliente resolveu sozinho', 'Cancelar visita', 'Visita cancelada.', true],
   }
-  statusBt('vtf-concluir', 'CONCLUIDA', 'O que foi feito no conserto? (opcional)')
-  statusBt('vtf-nao', 'PENDENTE', 'Por que a visita não foi feita? Ela volta para Demandas para reagendar.')
-  statusBt('vtf-cancelar', 'CANCELADA', 'Motivo do cancelamento:')
-  const bm = $('vtf-mapa'); if (bm) bm.addEventListener('click', () => { coFecharGaveta(); vtFocarCliente(v.cliente_id) })
+  document.querySelectorAll('.vf [data-acao]').forEach((b) => b.addEventListener('click', () => {
+    const s = b.dataset.acao, [tit, ex, botao, feito, exige] = textos[s]
+    $('vf-motivo').innerHTML = `<div class="vf-motivo"><h4>${tit}</h4><textarea id="vf-mot" rows="2" aria-label="${tit}" placeholder="${ex}"></textarea>
+      <div><button type="button" class="secundario" id="vf-mot-nao">Fechar</button><button type="button" id="vf-mot-ok">${botao}</button></div></div>`
+    $('vf-motivo').scrollIntoView({ block: 'center' }); $('vf-mot').focus()
+    $('vf-mot-nao').addEventListener('click', () => { $('vf-motivo').innerHTML = '' })
+    $('vf-mot-ok').addEventListener('click', async (ev) => {
+      const bt = ev.currentTarget, m = $('vf-mot').value.trim()
+      if (exige && !m) { $('vf-mot').focus(); return aviso('Informe o motivo.') }
+      bt.disabled = true
+      const { error } = await sb.rpc('cmd_visita_status', { p_id: v.id, p_status: s, p_texto: m })
+      bt.disabled = false
+      if (error) return vtErro(error)
+      coFecharGaveta(); await vtRecarregarDados(); aviso(feito)
+    })
+  }))
+  $('vf-mapa').addEventListener('click', () => { coFecharGaveta(); vtFocarCliente(v.cliente_id) })
 }
 
 // ---------- sugerir escala (distribui as demandas pelos técnicos e dias, por região) ----------

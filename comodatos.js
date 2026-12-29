@@ -102,6 +102,7 @@ document.querySelectorAll('#co-subabas button').forEach((b) => b.addEventListene
 // ---------- gaveta ----------
 function coAbrirGaveta(html) {
   $('co-gaveta-conteudo').innerHTML = html
+  $('co-gaveta').classList.remove('estreita')
   $('co-gaveta').classList.add('aberta')
   $('co-fundo').classList.remove('oculto')
   $('co-gaveta').scrollTop = 0
