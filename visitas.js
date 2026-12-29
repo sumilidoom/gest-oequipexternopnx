@@ -1,0 +1,787 @@
+// Visitas técnicas — mapa dos clientes (Google Maps), técnicos de conserto, visitas, escalas fixas e rotas pelo roteirizador do Google.
+// Usa sb, $, esc, num, dataBR, aviso, buscarTudo (app.js) e coAbrirGaveta/coFecharGaveta (comodatos.js).
+// Banco: migration 19 (cmd_visitas, cmd_tecnicos_manut, cmd_clientes_geo, cmd_visitas_escala, cmd_rotas).
+
+const vt = {
+  carregado: false, aprovador: false, chave: '', maxDia: 5, dias: [1, 2, 3, 4, 5, 6],
+  tecnicos: [], clientes: [], visitas: [], rotas: [], escalas: [],
+  modo: 'semana', ref: null, filtroTec: '', sel: null, // sel = { tec, data }
+  mapa: null, marcadores: new Map(), basesMk: [], linha: null, paradas: [], info: null, ajuste: null, proposta: null,
+}
+const VT_TIPOS = { CONSERTO: 'Conserto', PREVENTIVA: 'Preventiva', INSTALACAO: 'Instalação', RETIRADA: 'Retirada', OUTRO: 'Outro' }
+const VT_STATUS = { PENDENTE: ['Sem agenda', 'alerta'], AGENDADA: ['Agendada', 'ok'], CONCLUIDA: ['Concluída', 'cinza'], NAO_REALIZADA: ['Não realizada', 'erro'], CANCELADA: ['Cancelada', 'cinza'] }
+const VT_DIAS = ['', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
+const VT_DIAS_LONGO = ['', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo']
+const vtErro = (e) => aviso('Erro: ' + (e?.message || e), 9000)
+
+// ---------- datas (fuso do navegador = Fortaleza) ----------
+const vtIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const vtData = (s) => { const [a, m, d] = s.split('-').map(Number); return new Date(a, m - 1, d) }
+const vtSomar = (s, n) => { const d = vtData(s); d.setDate(d.getDate() + n); return vtIso(d) }
+const vtHoje = () => vtIso(new Date())
+const vtDow = (s) => { const w = vtData(s).getDay(); return w === 0 ? 7 : w }
+const vtSegunda = (s) => vtSomar(s, 1 - vtDow(s))
+function vtPeriodo() {
+  if (vt.modo === 'semana') { const ini = vtSegunda(vt.ref); return { ini, fim: vtSomar(ini, 6) } }
+  const d = vtData(vt.ref)
+  return { ini: vtIso(new Date(d.getFullYear(), d.getMonth(), 1)), fim: vtIso(new Date(d.getFullYear(), d.getMonth() + 1, 0)) }
+}
+const vtMes = (s) => { const t = vtData(s).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1) }
+const vtKm = (m) => (m == null ? '' : `${(m / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} km`)
+const vtTempo = (s) => { if (s == null) return ''; const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h}h${String(m).padStart(2, '0')}` : `${m} min` }
+
+// ---------- carregar ----------
+async function vtCarregar() {
+  try {
+    const [apr, cfg, tec, cli, vis, rot, esc_] = await Promise.all([
+      sb.rpc('cmd_eh_aprovador'),
+      sb.from('cmd_config').select('chave, valor').in('chave', ['comodato_maps_key', 'visitas_max_dia', 'visitas_dias']),
+      sb.from('cmd_tecnicos_manut').select('*').order('nome'),
+      buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome')),
+      buscarTudo(() => sb.from('cmd_v_visitas').select('*').or(`status.in.(PENDENTE,AGENDADA),data.gte.${vtSomar(vtHoje(), -62)}`).order('data').order('ordem')),
+      sb.from('cmd_rotas').select('*').gte('data', vtSomar(vtHoje(), -62)),
+      sb.from('cmd_visitas_escala').select('*').eq('ativo', true).order('id'),
+    ])
+    vt.aprovador = !!apr.data
+    const c = Object.fromEntries((cfg.data || []).map((x) => [x.chave, x.valor]))
+    vt.chave = (c.comodato_maps_key || '').trim()
+    vt.maxDia = Number(c.visitas_max_dia) || 5
+    vt.dias = String(c.visitas_dias || '1,2,3,4,5,6').split(',').map(Number).filter(Boolean)
+    vt.tecnicos = tec.data || []
+    vt.clientes = cli
+    vt.visitas = vis
+    vt.rotas = rot.data || []
+    vt.escalas = esc_.data || []
+    if (!vt.ref) vt.ref = vtHoje()
+    $('vt-filtro-tec').innerHTML = '<option value="">Todos os técnicos</option>' + vt.tecnicos.filter((t) => t.ativo).map((t) => `<option value="${t.id}">${esc(t.nome)}</option>`).join('')
+    $('vt-filtro-tec').value = vt.filtroTec
+    vt.carregado = true
+    vtResumo()
+    vtDesenhar()
+    vtMapaIniciar()
+    if (vt.clientes.some((x) => x.lat == null && !x.endereco && x.codparc)) {
+      sb.functions.invoke('cmd-visitas', { body: { acao: 'enderecos' } }).then(async ({ data }) => {
+        if (data?.enderecos) { vt.clientes = await buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome')); vtResumo(); vtDesenharClientes() }
+      }).catch(() => {})
+    }
+  } catch (e) { vtErro(e) }
+}
+async function vtRecarregarDados() {
+  const [cli, vis, rot] = await Promise.all([
+    buscarTudo(() => sb.from('cmd_v_mapa_clientes').select('*').order('nome')),
+    buscarTudo(() => sb.from('cmd_v_visitas').select('*').or(`status.in.(PENDENTE,AGENDADA),data.gte.${vtSomar(vtHoje(), -62)}`).order('data').order('ordem')),
+    sb.from('cmd_rotas').select('*').gte('data', vtSomar(vtHoje(), -62)),
+  ])
+  vt.clientes = cli; vt.visitas = vis; vt.rotas = rot.data || []
+  vtResumo(); vtDesenhar(); vtMarcadores(); vtMostrarRota()
+}
+
+function vtResumo() {
+  const { ini, fim } = vtPeriodo()
+  const pend = vt.visitas.filter((v) => v.status === 'PENDENTE').length
+  const noPeriodo = vt.visitas.filter((v) => v.data && v.data >= ini && v.data <= fim && v.status !== 'CANCELADA')
+  const feitas = noPeriodo.filter((v) => v.status === 'CONCLUIDA').length
+  const semGeo = vt.clientes.filter((c) => c.lat == null).length
+  const card = (cor, rot, val, extra = '') => `<div class="kpi ${cor} ${extra}"><div><span>${rot}</span><b>${val}</b></div></div>`
+  $('vt-resumo').innerHTML = card('alerta', 'Demandas sem agenda', num(pend), pend ? 'ativo' : '') +
+    card('terracota', vt.modo === 'semana' ? 'Visitas na semana' : 'Visitas no mês', num(noPeriodo.length)) +
+    card('ouro', 'Concluídas no período', num(feitas)) +
+    card('creme', 'Clientes sem localização', num(semGeo))
+  $('qtd-visitas').textContent = pend || ''
+}
+
+// ---------- menu, filtros e sub-abas ----------
+document.querySelector('.menu button[data-aba="visitas"]').addEventListener('click', () => {
+  if (!vt.carregado) vtCarregar()
+  else setTimeout(() => vt.mapa && google.maps.event.trigger(vt.mapa, 'resize'), 50)
+})
+document.querySelectorAll('#vt-subabas button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('#vt-subabas button').forEach((x) => x.classList.toggle('ativa', x === b))
+  document.querySelectorAll('.vt-sub').forEach((s) => s.classList.add('oculto'))
+  $('vt-' + b.dataset.vt).classList.remove('oculto')
+}))
+document.querySelectorAll('#vt-modo button').forEach((b) => b.addEventListener('click', () => {
+  vt.modo = b.dataset.modo
+  document.querySelectorAll('#vt-modo button').forEach((x) => x.classList.toggle('ativa', x === b))
+  vtResumo(); vtDesenhar()
+}))
+$('vt-ant').addEventListener('click', () => { vt.ref = vt.modo === 'semana' ? vtSomar(vt.ref, -7) : vtIso(new Date(vtData(vt.ref).getFullYear(), vtData(vt.ref).getMonth() - 1, 1)); vtResumo(); vtDesenhar() })
+$('vt-prox').addEventListener('click', () => { vt.ref = vt.modo === 'semana' ? vtSomar(vt.ref, 7) : vtIso(new Date(vtData(vt.ref).getFullYear(), vtData(vt.ref).getMonth() + 1, 1)); vtResumo(); vtDesenhar() })
+$('vt-hoje').addEventListener('click', () => { vt.ref = vtHoje(); vtResumo(); vtDesenhar() })
+$('vt-filtro-tec').addEventListener('change', () => { vt.filtroTec = $('vt-filtro-tec').value; vtDesenhar(); vtMarcadores() })
+$('vt-busca').addEventListener('input', () => vtDesenharClientes())
+$('vt-nova').addEventListener('click', () => vtVisitaForm(null, {}))
+$('vt-sugerir').addEventListener('click', () => vtSugerir())
+$('vt-tecnicos').addEventListener('click', () => vtTecnicos())
+$('vt-escalas').addEventListener('click', () => vtEscalas())
+
+function vtDesenhar() { vtCalendario(); vtDesenharDemandas(); vtDesenharClientes(); vtPainelRota() }
+
+// ---------- agenda (semana / mês) ----------
+function vtVisitasDia(data, tecId) {
+  return vt.visitas.filter((v) => v.data === data && (tecId == null || v.tecnico_id === tecId) && v.status !== 'CANCELADA')
+    .sort((a, b) => (a.ordem ?? 99) - (b.ordem ?? 99) || a.id - b.id)
+}
+function vtTecsVisiveis() { return vt.tecnicos.filter((t) => t.ativo && (!vt.filtroTec || String(t.id) === vt.filtroTec)) }
+function vtChip(v) {
+  const cls = v.status === 'CONCLUIDA' ? 'feita' : v.status === 'NAO_REALIZADA' ? 'falhou' : v.prioridade !== 'NORMAL' ? 'urgente' : ''
+  return `<button class="vt-chip ${cls}" data-visita="${v.id}" title="${esc(VT_TIPOS[v.tipo] || v.tipo)} · ${esc(v.cliente)}${v.lat == null ? ' (sem localização)' : ''}">
+    ${v.ordem ? `<b>${v.ordem}</b>` : ''}${esc(v.cliente)}${v.lat == null ? ' ⚠' : ''}</button>`
+}
+function vtCalendario() {
+  const { ini, fim } = vtPeriodo()
+  $('vt-periodo').textContent = vt.modo === 'semana' ? `${dataBR(ini).slice(0, 5)} a ${dataBR(vtSomar(ini, 5)).slice(0, 5)}` : vtMes(vt.ref)
+  const tecs = vtTecsVisiveis()
+  const hoje = vtHoje()
+  let html = ''
+  if (vt.modo === 'semana') {
+    const dias = [0, 1, 2, 3, 4, 5].map((k) => vtSomar(ini, k)).filter((d) => vt.dias.includes(vtDow(d)) || vtVisitasDia(d).length)
+    html = `<div class="vt-semana" style="grid-template-columns: repeat(${dias.length}, minmax(150px, 1fr))">` + dias.map((d) => `
+      <div class="vt-dia ${d === hoje ? 'hoje' : ''} ${d < hoje ? 'passado' : ''}">
+        <div class="vt-dia-cab">${VT_DIAS[vtDow(d)]} <b>${dataBR(d).slice(0, 5)}</b></div>
+        ${tecs.map((t) => {
+          const l = vtVisitasDia(d, t.id)
+          const rota = vt.rotas.find((r) => r.tecnico_id === t.id && r.data === d)
+          const sel = vt.sel && vt.sel.tec === t.id && vt.sel.data === d
+          return `<div class="vt-tec ${sel ? 'sel' : ''}" style="--cor:${esc(t.cor)}">
+            <button class="vt-tec-cab" data-rota="${t.id}|${d}" title="Ver a rota no mapa"><span class="vt-ponto"></span>${esc(t.nome)}
+              <span class="sutil">${l.length}/${vt.maxDia}${rota?.distancia_m ? ' · ' + vtKm(rota.distancia_m) : ''}</span></button>
+            ${l.map(vtChip).join('')}
+          </div>`
+        }).join('')}
+        ${vtVisitasDia(d).filter((v) => !v.tecnico_id).map(vtChip).join('')}
+      </div>`).join('') + '</div>'
+  } else {
+    const primeiro = vtSegunda(ini)
+    html = '<div class="vt-mes">' + [1, 2, 3, 4, 5, 6].map((k) => `<div class="vt-mes-cab">${VT_DIAS[k]}</div>`).join('')
+    for (let d = primeiro; d <= fim; d = vtSomar(d, 1)) {
+      if (vtDow(d) === 7) continue
+      const fora = d < ini
+      html += `<div class="vt-mes-dia ${fora ? 'fora' : ''} ${d === hoje ? 'hoje' : ''}" data-dia="${d}"><span class="vt-mes-num">${Number(d.slice(8))}</span>
+        ${fora ? '' : tecs.map((t) => { const n = vtVisitasDia(d, t.id).length; return n ? `<span class="vt-mes-tec" style="--cor:${esc(t.cor)}">${esc(t.nome.split(' ')[0])} ${n}</span>` : '' }).join('')}
+      </div>`
+    }
+    html += '</div>'
+  }
+  $('vt-agenda').innerHTML = html
+  document.querySelectorAll('#vt-agenda [data-visita]').forEach((b) => b.addEventListener('click', () => vtAbrirVisita(Number(b.dataset.visita))))
+  document.querySelectorAll('#vt-agenda [data-rota]').forEach((b) => b.addEventListener('click', () => {
+    const [t, d] = b.dataset.rota.split('|')
+    vt.sel = { tec: Number(t), data: d }
+    vtCalendario(); vtPainelRota(); vtMostrarRota()
+  }))
+  document.querySelectorAll('#vt-agenda [data-dia]').forEach((c) => c.addEventListener('click', () => {
+    vt.ref = c.dataset.dia; vt.modo = 'semana'
+    document.querySelectorAll('#vt-modo button').forEach((x) => x.classList.toggle('ativa', x.dataset.modo === 'semana'))
+    vtResumo(); vtDesenhar()
+  }))
+}
+
+// ---------- demandas sem agenda ----------
+function vtDesenharDemandas() {
+  const l = vt.visitas.filter((v) => v.status === 'PENDENTE' && (!vt.filtroTec || !v.tecnico_id || String(v.tecnico_id) === vt.filtroTec))
+    .sort((a, b) => ['URGENTE', 'ALTA', 'NORMAL'].indexOf(a.prioridade) - ['URGENTE', 'ALTA', 'NORMAL'].indexOf(b.prioridade) || a.id - b.id)
+  $('vt-demandas').innerHTML = l.length ? l.map((v) => `
+    <div class="vt-item" data-visita="${v.id}">
+      <div><b>${esc(v.cliente)}</b> ${v.prioridade !== 'NORMAL' ? `<span class="tag erro">${v.prioridade}</span>` : ''} ${v.lat == null ? '<span class="tag alerta">sem localização</span>' : ''}</div>
+      <div class="sutil">${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}${(v.equipamentos || []).length ? ' · ' + v.equipamentos.map((e) => esc(e.descricao || e.codbem || '')).join(', ') : ''}</div>
+      ${v.defeito ? `<div class="sutil vt-defeito">${esc(v.defeito)}</div>` : ''}
+    </div>`).join('') : '<p class="sutil">Nenhuma demanda sem agenda. Crie uma visita em “Nova visita” ou clicando num cliente no mapa.</p>'
+  document.querySelectorAll('#vt-demandas [data-visita]').forEach((b) => b.addEventListener('click', () => vtAbrirVisita(Number(b.dataset.visita))))
+}
+
+// ---------- clientes ----------
+function vtDesenharClientes() {
+  const termo = $('vt-busca').value.trim().toUpperCase()
+  const l = vt.clientes.filter((c) => !termo || String(c.nome).toUpperCase().includes(termo) || String(c.codparc) === termo)
+    .sort((a, b) => (a.lat == null ? 0 : 1) - (b.lat == null ? 0 : 1) || String(a.nome).localeCompare(String(b.nome)))
+  const semGeo = vt.clientes.filter((c) => c.lat == null && c.endereco).length
+  $('vt-geo-acoes').innerHTML = semGeo && vt.mapa ? `<button class="secundario" id="vt-geocodificar">Localizar ${semGeo} cliente(s) pelo endereço</button>` : ''
+  const b = $('vt-geocodificar'); if (b) b.addEventListener('click', vtGeocodificar)
+  $('vt-clientes-lista').innerHTML = l.slice(0, 300).map((c) => `
+    <div class="vt-item" data-cliente="${c.id}">
+      <div><b>${esc(c.nome)}</b> <span class="sutil">${c.codparc ? 'cód. ' + c.codparc : 'sem código Sankhya'}</span>
+        ${c.lat == null ? '<span class="tag alerta">sem localização</span>' : ''} ${c.visitas_abertas ? `<span class="tag ok">${c.visitas_abertas} visita(s)</span>` : ''}</div>
+      <div class="sutil">${num(c.equipamentos)} equipamento(s)${c.endereco ? ' · ' + esc(c.endereco) : ''}</div>
+    </div>`).join('') || '<p class="sutil">Nenhum cliente.</p>'
+  document.querySelectorAll('#vt-clientes-lista [data-cliente]').forEach((d) => d.addEventListener('click', () => vtFocarCliente(Number(d.dataset.cliente))))
+}
+
+// ---------- Google Maps ----------
+function vtMapaIniciar() {
+  if (vt.mapa) { vtMarcadores(); return }
+  if (!vt.chave) {
+    $('vt-mapa').innerHTML = `<div class="vt-sem-chave"><h3>Mapa do Google</h3>
+      <p>Para mostrar o mapa e calcular as rotas, o sistema precisa de uma chave da API do Google Maps com as APIs
+      <b>Maps JavaScript</b>, <b>Geocoding</b> e <b>Routes</b> ativadas no Google Cloud.</p>
+      ${vt.aprovador ? `<div class="linha-botoes"><input id="vt-chave" placeholder="AIza..." style="flex:1"><button id="vt-chave-salvar">Salvar chave</button></div>
+        <p class="sutil">Depois de salvar, restrinja a chave no Google Cloud ao site gest-oequipexternopnx.pages.dev.</p>`
+        : '<p class="sutil">Peça a quem aprova comodatos para cadastrar a chave.</p>'}</div>`
+    const b = $('vt-chave-salvar')
+    if (b) b.addEventListener('click', async () => {
+      const k = $('vt-chave').value.trim()
+      if (!/^AIza[\w-]{20,}$/.test(k)) return aviso('A chave do Google começa com AIza.')
+      const { error } = await sb.rpc('cmd_maps_key_salvar', { p_chave: k })
+      if (error) return vtErro(error)
+      vt.chave = k
+      vtMapaIniciar()
+    })
+    return
+  }
+  if (window.google?.maps) return vtMapaCriar()
+  window.vtMapsPronto = vtMapaCriar
+  window.gm_authFailure = () => { $('vt-mapa').innerHTML = '<div class="vt-sem-chave"><h3>Mapa do Google</h3><p class="co-aviso">O Google recusou a chave do mapa. Confira se a API Maps JavaScript está ativa e se o site gest-oequipexternopnx.pages.dev está liberado na chave.</p></div>' }
+  const s = document.createElement('script')
+  s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(vt.chave)}&libraries=geometry&language=pt-BR&region=BR&callback=vtMapsPronto&loading=async`
+  s.async = true
+  s.onerror = () => aviso('Não foi possível carregar o Google Maps.', 8000)
+  document.head.appendChild(s)
+}
+function vtMapaCriar() {
+  vt.mapa = new google.maps.Map($('vt-mapa'), {
+    center: { lat: -3.79, lng: -38.53 }, zoom: 11, mapTypeControl: false, streetViewControl: false, fullscreenControl: true,
+    styles: [{ featureType: 'poi', stylers: [{ visibility: 'off' }] }],
+  })
+  vt.info = new google.maps.InfoWindow()
+  vt.mapa.addListener('click', (ev) => {
+    if (!vt.ajuste) return
+    const c = vt.ajuste; vt.ajuste = null
+    $('vt-mapa').classList.remove('ajustando')
+    vtSalvarGeo(c, ev.latLng.lat(), ev.latLng.lng(), 'MANUAL')
+  })
+  vtMarcadores()
+  vtBases()
+  vtDesenharClientes()
+}
+function vtIcone(cor, txt, grande) {
+  const r = grande ? 13 : 7
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${r * 2 + 4}" height="${r * 2 + 4}"><circle cx="${r + 2}" cy="${r + 2}" r="${r}" fill="${cor}" stroke="#1a1410" stroke-width="2"/>${txt ? `<text x="50%" y="50%" dy=".35em" text-anchor="middle" font-family="Arial" font-size="12" font-weight="700" fill="#fff">${txt}</text>` : ''}</svg>`
+  return { url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg), anchor: new google.maps.Point(r + 2, r + 2) }
+}
+function vtCorCliente(c) {
+  const { ini, fim } = vtPeriodo()
+  const v = vt.visitas.filter((x) => x.cliente_id === c.id && ['PENDENTE', 'AGENDADA'].includes(x.status))
+  const agendada = v.find((x) => x.status === 'AGENDADA' && x.data >= ini && x.data <= fim && (!vt.filtroTec || String(x.tecnico_id) === vt.filtroTec))
+  if (agendada) return agendada.tecnico_cor || '#d9822b'
+  if (v.some((x) => x.status === 'PENDENTE')) return '#e5484d'
+  return '#8f8274'
+}
+function vtMarcadores() {
+  if (!vt.mapa) return
+  const vistos = new Set()
+  const limites = new google.maps.LatLngBounds()
+  for (const c of vt.clientes) {
+    if (c.lat == null) continue
+    vistos.add(c.id)
+    const pos = { lat: Number(c.lat), lng: Number(c.lng) }
+    limites.extend(pos)
+    let mk = vt.marcadores.get(c.id)
+    if (!mk) {
+      mk = new google.maps.Marker({ map: vt.mapa, position: pos, title: c.nome })
+      mk.addListener('click', () => vtInfoCliente(c.id))
+      vt.marcadores.set(c.id, mk)
+    } else mk.setPosition(pos)
+    mk.setIcon(vtIcone(vtCorCliente(c)))
+    mk.setZIndex(vtCorCliente(c) === '#8f8274' ? 1 : 10)
+  }
+  for (const [id, mk] of vt.marcadores) if (!vistos.has(id)) { mk.setMap(null); vt.marcadores.delete(id) }
+  if (!vtMarcadores.ajustou && !limites.isEmpty()) { vt.mapa.fitBounds(limites); vtMarcadores.ajustou = true }
+}
+async function vtBases() {
+  vt.basesMk.forEach((m) => m.setMap(null)); vt.basesMk = []
+  for (const t of vt.tecnicos.filter((x) => x.ativo)) {
+    if ((t.base_lat == null || t.base_lng == null) && t.base_endereco) {
+      try {
+        const r = await new google.maps.Geocoder().geocode({ address: t.base_endereco, region: 'BR' })
+        const p = r.results?.[0]?.geometry?.location
+        if (p) { t.base_lat = p.lat(); t.base_lng = p.lng(); await sb.rpc('cmd_tecnico_base', { p_id: t.id, p_lat: t.base_lat, p_lng: t.base_lng }) }
+      } catch { /* geocodificação da base fica para depois */ }
+    }
+    if (t.base_lat != null) {
+      vt.basesMk.push(new google.maps.Marker({ map: vt.mapa, position: { lat: Number(t.base_lat), lng: Number(t.base_lng) }, title: 'Saída: ' + t.nome,
+        icon: { path: 'M0,-14 L12,0 L7,0 L7,10 L-7,10 L-7,0 L-12,0 Z', fillColor: t.cor, fillOpacity: 1, strokeColor: '#1a1410', strokeWeight: 1.5, scale: 1 }, zIndex: 5 }))
+    }
+  }
+}
+function vtInfoCliente(id) {
+  const c = vt.clientes.find((x) => x.id === id)
+  if (!c || !vt.mapa) return
+  const abertas = vt.visitas.filter((v) => v.cliente_id === id && ['PENDENTE', 'AGENDADA'].includes(v.status))
+  vt.info.setContent(`<div class="vt-info">
+    <b>${esc(c.nome)}</b><br><span>${c.codparc ? 'cód. ' + c.codparc + ' · ' : ''}${num(c.equipamentos)} equipamento(s)</span>
+    ${c.endereco ? `<div>${esc(c.endereco)}</div>` : ''}
+    ${(c.itens || []).length ? `<div class="vt-info-itens">${c.itens.map((i) => `${num(i.qtd)} × ${esc(i.produto)}`).join('<br>')}</div>` : ''}
+    ${abertas.length ? `<div class="vt-info-vis">${abertas.map((v) => `<a href="#" data-iv="${v.id}">${esc(VT_TIPOS[v.tipo])} · ${v.data ? dataBR(v.data) + ' · ' + esc(v.tecnico || '') : 'sem agenda'}</a>`).join('<br>')}</div>` : ''}
+    ${c.ultima_visita ? `<div>Última visita: ${dataBR(c.ultima_visita)}</div>` : ''}
+    <div class="vt-info-bt"><button data-nv="${c.id}">Nova visita</button><button data-aj="${c.id}" class="secundario">Corrigir posição</button></div>
+  </div>`)
+  vt.info.setPosition({ lat: Number(c.lat), lng: Number(c.lng) })
+  vt.info.open({ map: vt.mapa })
+  google.maps.event.addListenerOnce(vt.info, 'domready', () => {
+    document.querySelectorAll('.vt-info [data-nv]').forEach((b) => b.addEventListener('click', () => { vt.info.close(); vtVisitaForm(null, { cliente_id: c.id }) }))
+    document.querySelectorAll('.vt-info [data-aj]').forEach((b) => b.addEventListener('click', () => { vt.info.close(); vtAjustar(c) }))
+    document.querySelectorAll('.vt-info [data-iv]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); vtAbrirVisita(Number(a.dataset.iv)) }))
+  })
+}
+function vtFocarCliente(id) {
+  const c = vt.clientes.find((x) => x.id === id)
+  if (!c) return
+  if (c.lat == null) {
+    if (!vt.mapa) return aviso('O mapa ainda não está disponível.')
+    return vtAjustar(c)
+  }
+  vt.mapa?.panTo({ lat: Number(c.lat), lng: Number(c.lng) })
+  vt.mapa?.setZoom(Math.max(vt.mapa.getZoom(), 14))
+  vtInfoCliente(id)
+}
+function vtAjustar(c) {
+  vt.ajuste = c
+  $('vt-mapa').classList.add('ajustando')
+  aviso(`Clique no mapa onde fica ${c.nome}.`, 8000)
+}
+async function vtSalvarGeo(c, lat, lng, origem, endereco = null) {
+  const { error } = await sb.rpc('cmd_cliente_geo', { p_cliente_id: c.id, p_lat: lat, p_lng: lng, p_endereco: endereco, p_origem: origem })
+  if (error) return vtErro(error)
+  c.lat = lat; c.lng = lng; c.geo_origem = origem
+  if (endereco) c.endereco = endereco
+  vt.visitas.filter((v) => v.cliente_id === c.id).forEach((v) => { v.lat = lat; v.lng = lng })
+  vtMarcadores(); vtResumo(); vtDesenharClientes()
+  if (origem === 'MANUAL') aviso(`${c.nome}: posição salva.`)
+}
+async function vtGeocodificar() {
+  const l = vt.clientes.filter((c) => c.lat == null && c.endereco)
+  const b = $('vt-geocodificar'); if (b) b.disabled = true
+  const g = new google.maps.Geocoder()
+  let ok = 0, falha = 0
+  for (const c of l) {
+    try {
+      const r = await g.geocode({ address: c.endereco + ', Brasil', region: 'BR' })
+      const res = r.results?.[0]
+      if (res) { await vtSalvarGeo(c, res.geometry.location.lat(), res.geometry.location.lng(), 'GOOGLE'); ok++ } else falha++
+    } catch { falha++ }
+    await new Promise((s) => setTimeout(s, 250))
+  }
+  aviso(`${ok} cliente(s) localizados${falha ? `; ${falha} não encontrados (use “Corrigir posição”)` : ''}.`, 8000)
+}
+
+// ---------- rota do dia ----------
+function vtParadasDia(tec, data) { return vtVisitasDia(data, tec).filter((v) => !['CANCELADA', 'NAO_REALIZADA'].includes(v.status)) }
+function vtPainelRota() {
+  const box = $('vt-rota')
+  if (!vt.sel) { box.innerHTML = '<p class="sutil">Clique no nome de um técnico num dia da agenda para ver a rota no mapa.</p>'; return }
+  const t = vt.tecnicos.find((x) => x.id === vt.sel.tec)
+  const l = vtParadasDia(vt.sel.tec, vt.sel.data)
+  const rota = vt.rotas.find((r) => r.tecnico_id === vt.sel.tec && r.data === vt.sel.data)
+  const semGeo = l.filter((v) => v.lat == null)
+  box.innerHTML = `<div class="vt-rota-cab" style="--cor:${esc(t?.cor || '#d9822b')}"><span class="vt-ponto"></span><b>${esc(t?.nome || '')}</b> · ${VT_DIAS_LONGO[vtDow(vt.sel.data)]}, ${dataBR(vt.sel.data)}
+      ${rota?.distancia_m ? `<span class="sutil"> · ${vtKm(rota.distancia_m)} · ${vtTempo(rota.duracao_s)} dirigindo</span>` : ''}</div>
+    ${l.length > vt.maxDia ? `<p class="co-aviso">⚠ ${l.length} visitas: acima do limite de ${vt.maxDia} por dia.</p>` : ''}
+    ${semGeo.length ? `<p class="co-aviso">⚠ ${semGeo.length} cliente(s) sem localização ficam fora da rota.</p>` : ''}
+    <ol class="vt-paradas">
+      <li class="base">Saída: ${esc(t?.base_endereco || 'base do técnico')}</li>
+      ${l.map((v) => `<li data-visita="${v.id}"><b>${esc(v.cliente)}</b> <span class="sutil">${esc(VT_TIPOS[v.tipo])}${v.status === 'CONCLUIDA' ? ' · concluída' : ''}</span>${v.endereco ? `<br><span class="sutil">${esc(v.endereco)}</span>` : ''}</li>`).join('')}
+      <li class="base">Volta para a base</li>
+    </ol>
+    <div class="linha-botoes">
+      <button id="vt-calcular" ${l.filter((v) => v.lat != null).length ? '' : 'disabled'}>${rota ? 'Recalcular rota' : 'Calcular rota'} (Google)</button>
+      <button class="secundario" id="vt-gmaps" ${rota ? '' : 'disabled'}>Abrir no Google Maps</button>
+      <button class="secundario" id="vt-whats" ${rota && t?.telefone ? '' : 'disabled'} title="${t?.telefone ? '' : 'Cadastre o telefone do técnico'}">Enviar ao técnico</button>
+      <button class="secundario" id="vt-imprimir">Imprimir roteiro</button>
+    </div>`
+  box.querySelectorAll('[data-visita]').forEach((li) => li.addEventListener('click', () => vtAbrirVisita(Number(li.dataset.visita))))
+  $('vt-calcular').addEventListener('click', async (ev) => { ev.target.disabled = true; try { await vtCalcularRota(vt.sel.tec, vt.sel.data, true) } catch (e) { vtErro(e) } finally { ev.target.disabled = false } })
+  $('vt-gmaps').addEventListener('click', () => window.open(vtLinkMaps(vt.sel.tec, vt.sel.data), '_blank'))
+  $('vt-whats').addEventListener('click', () => {
+    const tel = String(t.telefone || '').replace(/\D/g, '')
+    const l2 = vtParadasDia(vt.sel.tec, vt.sel.data)
+    const txt = `Rota de visitas de ${dataBR(vt.sel.data)}:\n` + l2.map((v, k) => `${k + 1}. ${v.cliente}${v.endereco ? ' - ' + v.endereco : ''}${v.defeito ? ' (' + v.defeito + ')' : ''}`).join('\n') + `\n\nMapa: ${vtLinkMaps(vt.sel.tec, vt.sel.data)}`
+    window.open(`https://wa.me/${tel.length <= 11 ? '55' + tel : tel}?text=${encodeURIComponent(txt)}`, '_blank')
+  })
+  $('vt-imprimir').addEventListener('click', () => vtImprimir(vt.sel.tec, vt.sel.data))
+}
+function vtBaseDe(tec) { const t = vt.tecnicos.find((x) => x.id === tec); return t?.base_lat != null ? { lat: Number(t.base_lat), lng: Number(t.base_lng) } : null }
+function vtLinkMaps(tec, data) {
+  const base = vtBaseDe(tec)
+  const l = vtParadasDia(tec, data).filter((v) => v.lat != null)
+  const p = (o) => `${o.lat},${o.lng}`
+  const pts = l.map((v) => ({ lat: v.lat, lng: v.lng }))
+  const origem = base || pts[0], destino = base || pts[pts.length - 1]
+  const meio = base ? pts : pts.slice(1, -1)
+  return `https://www.google.com/maps/dir/?api=1&origin=${p(origem)}&destination=${p(destino)}${meio.length ? '&waypoints=' + meio.map(p).join('|') : ''}&travelmode=driving`
+}
+function vtLimparRota() {
+  if (vt.linha) { vt.linha.setMap(null); vt.linha = null }
+  vt.paradas.forEach((m) => m.setMap(null)); vt.paradas = []
+}
+function vtMostrarRota() {
+  if (!vt.mapa) return
+  vtLimparRota()
+  if (!vt.sel) return
+  const t = vt.tecnicos.find((x) => x.id === vt.sel.tec)
+  const l = vtParadasDia(vt.sel.tec, vt.sel.data).filter((v) => v.lat != null)
+  const rota = vt.rotas.find((r) => r.tecnico_id === vt.sel.tec && r.data === vt.sel.data)
+  const limites = new google.maps.LatLngBounds()
+  l.forEach((v, k) => {
+    const pos = { lat: Number(v.lat), lng: Number(v.lng) }
+    limites.extend(pos)
+    const mk = new google.maps.Marker({ map: vt.mapa, position: pos, icon: vtIcone(t?.cor || '#d9822b', String(v.ordem || k + 1), true), zIndex: 50, title: v.cliente })
+    mk.addListener('click', () => vtInfoCliente(v.cliente_id))
+    vt.paradas.push(mk)
+  })
+  const base = vtBaseDe(vt.sel.tec)
+  if (base) limites.extend(base)
+  if (rota?.polyline && google.maps.geometry) {
+    const path = google.maps.geometry.encoding.decodePath(rota.polyline)
+    vt.linha = new google.maps.Polyline({ map: vt.mapa, path, strokeColor: t?.cor || '#d9822b', strokeOpacity: 0.9, strokeWeight: 5 })
+    path.forEach((p) => limites.extend(p))
+  }
+  if (!limites.isEmpty()) vt.mapa.fitBounds(limites, 60)
+}
+// Roteirizador do Google: Routes API (otimiza a ordem das paradas); se ela não estiver liberada na chave, usa o Directions do Maps JS.
+async function vtCalcularRota(tec, data, mostrar) {
+  if (!vt.mapa) throw new Error('o mapa do Google não está carregado')
+  const base = vtBaseDe(tec)
+  if (!base) throw new Error('o técnico não tem endereço de saída localizado; confira em “Técnicos”')
+  const l = vtParadasDia(tec, data).filter((v) => v.lat != null)
+  if (!l.length) return
+  if (l.length > 25) throw new Error('o Google otimiza no máximo 25 paradas por rota')
+  const ll = (v) => ({ latitude: Number(v.lat), longitude: Number(v.lng) })
+  let ordem, distancia, duracao, polyline
+  try {
+    const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': vt.chave,
+        'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.optimizedIntermediateWaypointIndex' },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: base.lat, longitude: base.lng } } },
+        destination: { location: { latLng: { latitude: base.lat, longitude: base.lng } } },
+        intermediates: l.map((v) => ({ location: { latLng: ll(v) } })),
+        travelMode: 'DRIVE', optimizeWaypointOrder: l.length > 1, languageCode: 'pt-BR', regionCode: 'BR',
+      }),
+    })
+    const d = await r.json()
+    if (!r.ok || !d.routes?.[0]) throw new Error(d.error?.message || 'Routes API sem rota')
+    const rt = d.routes[0]
+    const idx = rt.optimizedIntermediateWaypointIndex?.length ? rt.optimizedIntermediateWaypointIndex : l.map((_, k) => k)
+    ordem = idx.map((k) => l[k].id)
+    distancia = rt.distanceMeters; duracao = parseInt(String(rt.duration || '0').replace('s', ''), 10); polyline = rt.polyline?.encodedPolyline
+  } catch (e1) {
+    const res = await new google.maps.DirectionsService().route({
+      origin: base, destination: base, travelMode: google.maps.TravelMode.DRIVING, optimizeWaypoints: true,
+      waypoints: l.map((v) => ({ location: { lat: Number(v.lat), lng: Number(v.lng) }, stopover: true })),
+    }).catch((e2) => { throw new Error(`o Google não calculou a rota (${e1.message}; ${e2.message || e2})`) })
+    const rt = res.routes[0]
+    ordem = rt.waypoint_order.map((k) => l[k].id)
+    distancia = rt.legs.reduce((t, x) => t + (x.distance?.value || 0), 0)
+    duracao = rt.legs.reduce((t, x) => t + (x.duration?.value || 0), 0)
+    polyline = typeof rt.overview_polyline === 'string' ? rt.overview_polyline : rt.overview_polyline?.points
+  }
+  const { error } = await sb.rpc('cmd_rota_salvar', { p_tecnico: tec, p_data: data, p_ordem: ordem, p_distancia: distancia, p_duracao: duracao, p_polyline: polyline || null })
+  if (error) throw error
+  const rr = vt.rotas.find((r) => r.tecnico_id === tec && r.data === data)
+  const nova = { tecnico_id: tec, data, ordem, distancia_m: distancia, duracao_s: duracao, polyline }
+  if (rr) Object.assign(rr, nova); else vt.rotas.push(nova)
+  ordem.forEach((id, k) => { const v = vt.visitas.find((x) => x.id === id); if (v) v.ordem = k + 1 })
+  if (mostrar) { vtCalendario(); vtPainelRota(); vtMostrarRota(); aviso(`Rota calculada: ${vtKm(distancia)}, ${vtTempo(duracao)} dirigindo.`) }
+}
+
+function vtImprimir(tec, data) {
+  const t = vt.tecnicos.find((x) => x.id === tec)
+  const l = vtParadasDia(tec, data)
+  const rota = vt.rotas.find((r) => r.tecnico_id === tec && r.data === data)
+  $('ut-impressao').innerHTML = `<div class="ut-folha">
+    <div class="ut-cab"><div><div class="ut-marca">Pannemix</div><div>Roteiro de visitas técnicas</div></div><div class="ut-num-nota">${dataBR(data)}</div></div>
+    <p><b>Técnico:</b> ${esc(t?.nome || '')} · <b>Saída:</b> ${esc(t?.base_endereco || '')}${rota?.distancia_m ? ` · <b>Percurso:</b> ${vtKm(rota.distancia_m)}, ${vtTempo(rota.duracao_s)}` : ''}</p>
+    <table><thead><tr><th>#</th><th>Cliente</th><th>Endereço</th><th>Serviço / equipamentos</th><th>Chegada</th><th>Assinatura do cliente</th></tr></thead>
+    <tbody>${l.map((v, k) => `<tr><td>${v.ordem || k + 1}</td><td>${esc(v.cliente)}</td><td>${esc(v.endereco || '')}</td>
+      <td>${esc(VT_TIPOS[v.tipo])}${(v.equipamentos || []).length ? ': ' + v.equipamentos.map((e) => esc((e.descricao || '') + (e.codbem ? ' [' + e.codbem + ']' : ''))).join(', ') : ''}${v.defeito ? '<br>' + esc(v.defeito) : ''}</td>
+      <td style="width:60px"></td><td style="width:150px"></td></tr>`).join('')}</tbody></table>
+  </div>`
+  window.print()
+}
+
+// ---------- visita (criar / editar / concluir) ----------
+function vtAbrirVisita(id) {
+  const v = vt.visitas.find((x) => x.id === id)
+  if (v) vtVisitaForm(v, {})
+}
+async function vtVisitaForm(v, padrao) {
+  const cliId = v?.cliente_id || padrao.cliente_id || null
+  const st = v?.status || 'PENDENTE'
+  const aberta = !v || ['PENDENTE', 'AGENDADA'].includes(st)
+  const f = { cliente_id: cliId, codparc: null, equipamentos: [...(v?.equipamentos || [])] }
+  coAbrirGaveta(`
+    <h2>${v ? `Visita #${v.id}` : 'Nova visita técnica'}</h2>
+    ${v ? `<p>${esc(v.cliente)} <span class="tag ${VT_STATUS[st][1]}">${VT_STATUS[st][0]}</span>${v.escala_id ? ' <span class="tag cinza">escala fixa</span>' : ''}</p>` : ''}
+    ${v ? '' : `<label>Cliente <div id="vtf-cli" class="ut-loja-sel"><span class="sutil">Escolha o cliente</span></div>
+      <input type="search" id="vtf-busca" placeholder="Nome ou código do cliente..."><div id="vtf-res" class="ut-resultados"></div></label>`}
+    <div class="ut-campos">
+      <label>Tipo <select id="vtf-tipo" ${aberta ? '' : 'disabled'}>${Object.entries(VT_TIPOS).map(([k, n]) => `<option value="${k}" ${(v?.tipo || padrao.tipo || 'CONSERTO') === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Prioridade <select id="vtf-prio" ${aberta ? '' : 'disabled'}>${['NORMAL', 'ALTA', 'URGENTE'].map((p) => `<option ${(v?.prioridade || 'NORMAL') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+    </div>
+    <div class="ut-campos">
+      <label>Técnico <select id="vtf-tec" ${aberta ? '' : 'disabled'}><option value="">— definir depois —</option>${vt.tecnicos.filter((t) => t.ativo || t.id === v?.tecnico_id).map((t) => `<option value="${t.id}" ${v?.tecnico_id === t.id ? 'selected' : ''}>${esc(t.nome)}</option>`).join('')}</select></label>
+      <label>Data da visita <input type="date" id="vtf-data" value="${v?.data || ''}" ${aberta ? '' : 'disabled'}></label>
+    </div>
+    <p class="sutil">Sem técnico e data, a visita entra em “Demandas” e pode ser distribuída por “Sugerir escala”.</p>
+    <h3>Equipamentos</h3><div id="vtf-equip"><p class="sutil">Escolha o cliente para ver os equipamentos dele.</p></div>
+    <label>Defeito / o que fazer <textarea id="vtf-defeito" rows="3" ${aberta ? '' : 'disabled'}>${esc(v?.defeito || '')}</textarea></label>
+    ${v?.solucao ? `<p><b>Solução:</b> ${esc(v.solucao)}</p>` : ''}
+    ${v?.concluido_por ? `<p class="sutil">Concluída por ${esc(v.concluido_por)} em ${new Date(v.concluido_em).toLocaleString('pt-BR')}</p>` : ''}
+    <div class="linha-botoes ut-acoes">
+      ${aberta ? `<button id="vtf-salvar">${v ? 'Salvar' : 'Criar visita'}</button>` : ''}
+      ${v && aberta ? '<button class="secundario" id="vtf-concluir">Concluir</button><button class="secundario" id="vtf-nao">Não realizada</button><button class="secundario perigo" id="vtf-cancelar">Cancelar visita</button>' : ''}
+      ${v && v.cliente_id ? '<button class="secundario" id="vtf-mapa">Ver no mapa</button>' : ''}
+    </div>
+    ${v ? `<p class="sutil">Criada por ${esc(v.criado_por || '')} em ${new Date(v.criado_em).toLocaleString('pt-BR')}${v.atualizado_por ? ` · alterada por ${esc(v.atualizado_por)}` : ''}</p>` : ''}`)
+
+  const desenharEquip = async () => {
+    if (!f.cliente_id && !f.codparc) return
+    const c = vt.clientes.find((x) => x.id === f.cliente_id)
+    const { data: bens } = f.cliente_id ? await sb.from('cmd_v_bens').select('codprod, codbem, produto').eq('cliente_id', f.cliente_id).eq('situacao', 'CLIENTE').order('codbem') : { data: [] }
+    const opcoes = [
+      ...(bens || []).map((b) => ({ codprod: b.codprod, codbem: b.codbem, descricao: b.produto })),
+      ...((c?.itens || []).filter((i) => !(bens || []).some((b) => b.codprod === i.codprod)).map((i) => ({ codprod: i.codprod, codbem: null, descricao: i.produto, qtd: i.qtd }))),
+    ]
+    const marcado = (o) => f.equipamentos.some((e) => e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null))
+    $('vtf-equip').innerHTML = opcoes.length ? opcoes.map((o, k) => `<label class="check"><input type="checkbox" data-k="${k}" ${marcado(o) ? 'checked' : ''} ${aberta ? '' : 'disabled'}>
+      ${esc(o.descricao)}${o.codbem ? ` <span class="chip">${esc(o.codbem)}</span>` : o.qtd ? ` <span class="sutil">(${num(o.qtd)} no cliente)</span>` : ''}</label>`).join('')
+      : '<p class="sutil">Nenhum equipamento da Pannemix registrado neste cliente.</p>'
+    document.querySelectorAll('#vtf-equip [data-k]').forEach((cb) => cb.addEventListener('change', () => {
+      const o = opcoes[Number(cb.dataset.k)]
+      f.equipamentos = f.equipamentos.filter((e) => !(e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null)))
+      if (cb.checked) f.equipamentos.push({ codprod: o.codprod, codbem: o.codbem, descricao: o.descricao })
+    }))
+  }
+  if (!v && cliId) {
+    const c = vt.clientes.find((x) => x.id === cliId)
+    $('vtf-cli').innerHTML = `<b>${esc(c?.nome || '')}</b> <span class="sutil">${c?.codparc ? 'cód. ' + c.codparc : ''}</span>`
+  }
+  desenharEquip()
+  if (!v) {
+    let tmr
+    $('vtf-busca').addEventListener('input', (ev) => {
+      clearTimeout(tmr)
+      tmr = setTimeout(async () => {
+        const termo = ev.target.value.trim().toUpperCase()
+        if (termo.length < 2) { $('vtf-res').innerHTML = ''; return }
+        const locais = vt.clientes.filter((c) => String(c.nome).toUpperCase().includes(termo) || String(c.codparc) === termo).slice(0, 12)
+          .map((c) => ({ cliente_id: c.id, codparc: c.codparc, nome: c.nome }))
+        let sk = []
+        if (locais.length < 5) sk = ((await sb.rpc('cmd_buscar_parceiro', { p_termo: termo })).data || []).filter((p) => !locais.some((l) => l.codparc === p.codparc))
+          .slice(0, 8).map((p) => ({ cliente_id: p.cliente_id || null, codparc: p.codparc, nome: p.nome }))
+        $('vtf-res').innerHTML = [...locais, ...sk].map((p, k) => `<button class="secundario" data-k="${k}">${esc(p.nome)} <span class="sutil">${p.codparc || ''}</span></button>`).join('') || '<span class="sutil">Nada encontrado.</span>'
+        const todos = [...locais, ...sk]
+        document.querySelectorAll('#vtf-res [data-k]').forEach((b) => b.addEventListener('click', () => {
+          const p = todos[Number(b.dataset.k)]
+          f.cliente_id = p.cliente_id; f.codparc = p.codparc; f.equipamentos = []
+          $('vtf-cli').innerHTML = `<b>${esc(p.nome)}</b> <span class="sutil">${p.codparc ? 'cód. ' + p.codparc : ''}</span>`
+          $('vtf-res').innerHTML = ''; $('vtf-busca').value = ''
+          desenharEquip()
+        }))
+      }, 250)
+    })
+  }
+  const salvar = $('vtf-salvar')
+  if (salvar) salvar.addEventListener('click', async () => {
+    if (!f.cliente_id && !f.codparc) return aviso('Escolha o cliente.')
+    const tec = $('vtf-tec').value, data = $('vtf-data').value
+    if ((tec && !data) || (!tec && data)) return aviso('Para agendar, informe o técnico e a data (ou deixe os dois vazios).')
+    if (data && !vt.dias.includes(vtDow(data)) && !confirm(`${dataBR(data)} é ${VT_DIAS_LONGO[vtDow(data)]}, fora dos dias de visita. Agendar mesmo assim?`)) return
+    if (tec && data && !v?.data) {
+      const n = vtVisitasDia(data, Number(tec)).filter((x) => x.id !== v?.id).length
+      if (n >= vt.maxDia && !confirm(`O técnico já tem ${n} visita(s) em ${dataBR(data)} (limite ${vt.maxDia}). Agendar mesmo assim?`)) return
+    }
+    salvar.disabled = true
+    const { error } = await sb.rpc('cmd_visita_salvar', { p: {
+      id: v?.id || null, cliente_id: f.cliente_id, codparc: f.codparc, tipo: $('vtf-tipo').value, prioridade: $('vtf-prio').value,
+      tecnico_id: tec || null, data: data || null, equipamentos: f.equipamentos, defeito: $('vtf-defeito').value,
+    } })
+    salvar.disabled = false
+    if (error) return vtErro(error)
+    aviso(v ? 'Visita salva.' : data ? 'Visita agendada.' : 'Visita criada em Demandas.')
+    coFecharGaveta()
+    await vtRecarregarDados()
+    if (tec && data && vt.rotas.some((r) => r.tecnico_id === Number(tec) && r.data === data)) vtCalcularRota(Number(tec), data, false).then(() => { vtCalendario(); vtMostrarRota() }).catch(() => {})
+  })
+  const statusBt = (id, status, pergunta) => {
+    const b = $(id); if (!b) return
+    b.addEventListener('click', async () => {
+      const txt = prompt(pergunta, '')
+      if (txt === null) return
+      const { error } = await sb.rpc('cmd_visita_status', { p_id: v.id, p_status: status, p_texto: txt })
+      if (error) return vtErro(error)
+      coFecharGaveta()
+      await vtRecarregarDados()
+      aviso(status === 'CONCLUIDA' ? 'Visita concluída.' : status === 'PENDENTE' ? 'Visita voltou para Demandas, para reagendar.' : 'Visita cancelada.')
+    })
+  }
+  statusBt('vtf-concluir', 'CONCLUIDA', 'O que foi feito no conserto? (opcional)')
+  statusBt('vtf-nao', 'PENDENTE', 'Por que a visita não foi feita? Ela volta para Demandas para reagendar.')
+  statusBt('vtf-cancelar', 'CANCELADA', 'Motivo do cancelamento:')
+  const bm = $('vtf-mapa'); if (bm) bm.addEventListener('click', () => { coFecharGaveta(); vtFocarCliente(v.cliente_id) })
+}
+
+// ---------- sugerir escala (distribui as demandas pelos técnicos e dias, por região) ----------
+function vtSugerir() {
+  const { ini, fim } = vtPeriodo()
+  const hoje = vtHoje()
+  const tecs = vt.tecnicos.filter((t) => t.ativo && t.base_lat != null && (!vt.filtroTec || String(t.id) === vt.filtroTec))
+  if (!tecs.length) return aviso('Nenhum técnico com endereço de saída localizado. Abra o mapa e confira em “Técnicos”.')
+  const dias = []
+  for (let d = ini < hoje ? vtSomar(hoje, 1) : ini; d <= fim; d = vtSomar(d, 1)) if (vt.dias.includes(vtDow(d))) dias.push(d)
+  if (!dias.length) return aviso('Não há dias de visita pela frente neste período.')
+  const dem = vt.visitas.filter((v) => v.status === 'PENDENTE' && v.lat != null && (!v.tecnico_id || tecs.some((t) => t.id === v.tecnico_id)))
+  const semGeo = vt.visitas.filter((v) => v.status === 'PENDENTE' && v.lat == null).length
+  if (!dem.length) return aviso(semGeo ? `As ${semGeo} demanda(s) estão em clientes sem localização no mapa.` : 'Não há demandas sem agenda.')
+  // centro de partida (média das bases) e ângulo de cada cliente em volta dele: varredura em leque agrupa clientes vizinhos
+  const cx = tecs.reduce((s, t) => s + Number(t.base_lat), 0) / tecs.length
+  const cy = tecs.reduce((s, t) => s + Number(t.base_lng), 0) / tecs.length
+  const ang = (v) => Math.atan2(Number(v.lat) - cx, Number(v.lng) - cy)
+  const peso = { URGENTE: 0, ALTA: 1, NORMAL: 2 }
+  const ordenadas = [...dem].sort((a, b) => peso[a.prioridade] - peso[b.prioridade] || ang(a) - ang(b))
+  // vagas por técnico e dia (o que já está agendado ocupa vaga)
+  const vagas = new Map()
+  for (const d of dias) for (const t of tecs) vagas.set(`${t.id}|${d}`, Math.max(0, vt.maxDia - vtVisitasDia(d, t.id).length))
+  const slots = []
+  for (const d of dias) for (const t of tecs) slots.push({ tec: t.id, data: d })
+  const proposta = []
+  const urgentes = ordenadas.filter((v) => v.prioridade !== 'NORMAL')
+  const normais = ordenadas.filter((v) => v.prioridade === 'NORMAL')
+  const alocar = (v) => {
+    for (const s of slots) {
+      if (v.tecnico_id && v.tecnico_id !== s.tec) continue
+      const k = `${s.tec}|${s.data}`
+      if (vagas.get(k) > 0) { vagas.set(k, vagas.get(k) - 1); proposta.push({ id: v.id, tecnico_id: s.tec, data: s.data, v }); return true }
+    }
+    return false
+  }
+  urgentes.forEach(alocar)
+  // normais: blocos contíguos no leque vão para o mesmo técnico/dia
+  normais.forEach(alocar)
+  const sobra = dem.length - proposta.length
+  vt.proposta = proposta
+  const porSlot = slots.map((s) => ({ ...s, itens: proposta.filter((p) => p.tecnico_id === s.tec && p.data === s.data) })).filter((s) => s.itens.length)
+  coAbrirGaveta(`
+    <h2>Escala sugerida</h2>
+    <p class="sutil">${num(proposta.length)} de ${num(dem.length)} demanda(s) distribuída(s) entre ${tecs.map((t) => esc(t.nome)).join(' e ')},
+      até ${vt.maxDia} visitas por técnico/dia, agrupando clientes da mesma região. Urgentes e de prioridade alta entram primeiro.
+      ${sobra ? `<br><b>${sobra} ficaram sem vaga</b> neste período: avance para o próximo ou aumente o limite.` : ''}
+      ${semGeo ? `<br>${semGeo} demanda(s) em clientes sem localização não entram na sugestão.` : ''}</p>
+    ${porSlot.map((s) => { const t = vt.tecnicos.find((x) => x.id === s.tec); return `<div class="vt-sug" style="--cor:${esc(t.cor)}">
+      <div class="vt-rota-cab"><span class="vt-ponto"></span><b>${esc(t.nome)}</b> · ${VT_DIAS_LONGO[vtDow(s.data)]}, ${dataBR(s.data)} <span class="sutil">(${s.itens.length + vtVisitasDia(s.data, s.tec).length} no dia)</span></div>
+      <div class="sutil">${s.itens.map((p) => esc(p.v.cliente) + (p.v.prioridade !== 'NORMAL' ? ' ⚑' : '')).join(' · ')}</div></div>` }).join('')}
+    <div class="linha-botoes ut-acoes"><button id="vt-sug-ok">Confirmar escala e calcular rotas</button></div>`)
+  $('vt-sug-ok').addEventListener('click', async (ev) => {
+    ev.target.disabled = true
+    try {
+      const { error } = await sb.rpc('cmd_visitas_agendar', { p: proposta.map((p) => ({ id: p.id, tecnico_id: p.tecnico_id, data: p.data })) })
+      if (error) throw error
+      await vtRecarregarDados()
+      let n = 0
+      if (vt.mapa) for (const s of porSlot) { try { await vtCalcularRota(s.tec, s.data, false); n++ } catch { /* segue para o próximo dia */ } }
+      coFecharGaveta()
+      vtCalendario(); vtMostrarRota()
+      aviso(`Escala confirmada: ${proposta.length} visita(s) agendadas${n ? `, ${n} rota(s) calculadas pelo Google` : ''}.`, 7000)
+    } catch (e) { vtErro(e); ev.target.disabled = false }
+  })
+}
+
+// ---------- técnicos ----------
+function vtTecnicos() {
+  coAbrirGaveta(`
+    <h2>Técnicos de conserto</h2>
+    <p class="sutil">A rota de cada dia sai do endereço de saída do técnico e volta para ele.</p>
+    ${vt.tecnicos.map((t) => `<div class="vt-tec-form" data-id="${t.id}">
+      <div class="ut-campos">
+        <label>Nome <input data-c="nome" value="${esc(t.nome)}" ${vt.aprovador ? '' : 'disabled'}></label>
+        <label>Telefone (WhatsApp) <input data-c="telefone" value="${esc(t.telefone || '')}" placeholder="85 9...." ${vt.aprovador ? '' : 'disabled'}></label>
+        <label>Cor <input type="color" data-c="cor" value="${esc(t.cor)}" ${vt.aprovador ? '' : 'disabled'}></label>
+      </div>
+      <label>Endereço de saída <input data-c="base_endereco" value="${esc(t.base_endereco || '')}" ${vt.aprovador ? '' : 'disabled'}></label>
+      <label class="check"><input type="checkbox" data-c="ativo" ${t.ativo ? 'checked' : ''} ${vt.aprovador ? '' : 'disabled'}> Ativo</label>
+      <span class="sutil">${t.base_lat != null ? 'Saída localizada no mapa.' : 'Saída ainda não localizada (o mapa localiza ao abrir).'}</span>
+    </div>`).join('')}
+    ${vt.aprovador ? `<div class="linha-botoes"><button class="secundario" id="vt-tec-novo">+ Técnico</button></div>
+      <h3>Agenda</h3>
+      <div class="ut-campos"><label>Máximo de visitas por técnico/dia <input type="number" id="vt-max" min="1" max="20" value="${vt.maxDia}"></label></div>
+      <div class="linha-botoes">${[1, 2, 3, 4, 5, 6].map((d) => `<label class="check"><input type="checkbox" data-dia="${d}" ${vt.dias.includes(d) ? 'checked' : ''}> ${VT_DIAS[d]}</label>`).join('')}</div>
+      <div class="linha-botoes ut-acoes"><button id="vt-tec-salvar">Salvar</button></div>` : ''}`)
+  const novo = $('vt-tec-novo')
+  if (novo) novo.addEventListener('click', async () => {
+    const nome = prompt('Nome do técnico:')
+    if (!nome) return
+    const { error } = await sb.rpc('cmd_tecnico_salvar', { p: { nome, base_endereco: vt.tecnicos[0]?.base_endereco || '' } })
+    if (error) return vtErro(error)
+    const { data } = await sb.from('cmd_tecnicos_manut').select('*').order('nome'); vt.tecnicos = data || []
+    vtTecnicos()
+  })
+  const salvar = $('vt-tec-salvar')
+  if (salvar) salvar.addEventListener('click', async () => {
+    salvar.disabled = true
+    try {
+      for (const el of document.querySelectorAll('.vt-tec-form')) {
+        const t = vt.tecnicos.find((x) => x.id === Number(el.dataset.id))
+        const g = (c) => el.querySelector(`[data-c=${c}]`)
+        const endMudou = g('base_endereco').value.trim() !== (t.base_endereco || '')
+        const { error } = await sb.rpc('cmd_tecnico_salvar', { p: { id: t.id, nome: g('nome').value, telefone: g('telefone').value, cor: g('cor').value,
+          base_endereco: g('base_endereco').value, base_lat: endMudou ? '' : t.base_lat, base_lng: endMudou ? '' : t.base_lng, ativo: g('ativo').checked } })
+        if (error) throw error
+      }
+      const dias = [...document.querySelectorAll('[data-dia]')].filter((c) => c.checked).map((c) => c.dataset.dia).join(',')
+      const max = Math.max(1, Math.min(20, Number($('vt-max').value) || 5))
+      const r1 = await sb.rpc('cmd_config_salvar_visitas', { p_max: max, p_dias: dias })
+      if (r1.error) throw r1.error
+      coFecharGaveta()
+      vt.carregado = false
+      await vtCarregar()
+      if (vt.mapa) await vtBases()
+      aviso('Técnicos e agenda salvos.')
+    } catch (e) { vtErro(e) } finally { salvar.disabled = false }
+  })
+}
+
+// ---------- escalas fixas (visitas recorrentes) ----------
+function vtEscalas() {
+  const nomeCli = (id) => vt.clientes.find((c) => c.id === id)?.nome || `cliente ${id}`
+  const desc = (e) => e.frequencia === 'MENSAL' ? `${e.semana_mes}ª ${VT_DIAS_LONGO[e.dia_semana]} do mês` : `${e.frequencia === 'SEMANAL' ? 'toda' : 'a cada 2 semanas,'} ${VT_DIAS_LONGO[e.dia_semana]}`
+  coAbrirGaveta(`
+    <h2>Escalas fixas</h2>
+    <p class="sutil">Visitas que se repetem (preventivas, limpeza de equipamento, acompanhamento). O sistema cria as visitas das próximas 6 semanas sozinho.</p>
+    ${vt.escalas.length ? vt.escalas.map((e) => `<div class="vt-item"><div><b>${esc(nomeCli(e.cliente_id))}</b> · ${esc(VT_TIPOS[e.tipo] || e.tipo)}</div>
+      <div class="sutil">${desc(e)} · ${esc(vt.tecnicos.find((t) => t.id === e.tecnico_id)?.nome || 'técnico a definir')}${e.obs ? ' · ' + esc(e.obs) : ''}</div>
+      <div class="linha-botoes"><button class="secundario pequeno" data-rem="${e.id}">Encerrar escala</button></div></div>`).join('') : '<p class="sutil">Nenhuma escala fixa.</p>'}
+    <h3>Nova escala</h3>
+    <label>Cliente <select id="vte-cli"><option value="">Escolha...</option>${vt.clientes.map((c) => `<option value="${c.id}">${esc(c.nome)}</option>`).join('')}</select></label>
+    <div class="ut-campos">
+      <label>Frequência <select id="vte-freq"><option value="SEMANAL">Semanal</option><option value="QUINZENAL">Quinzenal</option><option value="MENSAL" selected>Mensal</option></select></label>
+      <label>Dia <select id="vte-dia">${[1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}">${VT_DIAS_LONGO[d]}</option>`).join('')}</select></label>
+      <label>Semana do mês <select id="vte-sem">${[1, 2, 3, 4].map((s) => `<option value="${s}">${s}ª</option>`).join('')}</select></label>
+    </div>
+    <div class="ut-campos">
+      <label>Técnico <select id="vte-tec"><option value="">— a definir —</option>${vt.tecnicos.filter((t) => t.ativo).map((t) => `<option value="${t.id}">${esc(t.nome)}</option>`).join('')}</select></label>
+      <label>Tipo <select id="vte-tipo">${Object.entries(VT_TIPOS).map(([k, n]) => `<option value="${k}" ${k === 'PREVENTIVA' ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    </div>
+    <label>Observação <input id="vte-obs"></label>
+    <div class="linha-botoes ut-acoes"><button id="vte-salvar">Criar escala</button></div>`)
+  const sinc = () => { $('vte-sem').disabled = $('vte-freq').value !== 'MENSAL' }
+  $('vte-freq').addEventListener('change', sinc); sinc()
+  $('vte-salvar').addEventListener('click', async () => {
+    if (!$('vte-cli').value) return aviso('Escolha o cliente.')
+    const { error } = await sb.rpc('cmd_escala_salvar', { p: { cliente_id: $('vte-cli').value, frequencia: $('vte-freq').value, dia_semana: $('vte-dia').value,
+      semana_mes: $('vte-freq').value === 'MENSAL' ? $('vte-sem').value : null, tecnico_id: $('vte-tec').value || null, tipo: $('vte-tipo').value, obs: $('vte-obs').value } })
+    if (error) return vtErro(error)
+    const { data } = await sb.from('cmd_visitas_escala').select('*').eq('ativo', true).order('id'); vt.escalas = data || []
+    await vtRecarregarDados()
+    aviso('Escala criada e visitas geradas.')
+    vtEscalas()
+  })
+  document.querySelectorAll('[data-rem]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Encerrar esta escala? As visitas futuras dela que ainda não foram feitas saem da agenda.')) return
+    const { error } = await sb.rpc('cmd_escala_remover', { p_id: Number(b.dataset.rem) })
+    if (error) return vtErro(error)
+    const { data } = await sb.from('cmd_visitas_escala').select('*').eq('ativo', true).order('id'); vt.escalas = data || []
+    await vtRecarregarDados()
+    vtEscalas()
+  }))
+}

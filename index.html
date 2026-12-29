@@ -57,6 +57,9 @@
         <button data-aba="comodatos" data-titulo="Comodatos" data-sub="Solicitações, aprovação, notas no Sankhya, termos, trocas e plaquetas">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 3h15v13H1zM16 8h4l3 3v5h-7"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
           Comodatos <span id="qtd-comodatos" class="selo"></span></button>
+        <button data-aba="visitas" data-titulo="Visitas técnicas" data-sub="Mapa dos clientes, consertos, escalas dos técnicos e rotas pelo Google">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+          Visitas técnicas <span id="qtd-visitas" class="selo"></span></button>
         <button data-aba="estoque" data-titulo="Estoque de equipamentos" data-sub="O que está guardado na Matriz e em Teresina, segundo o Sankhya">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21V8l9-5 9 5v13"/><path d="M7 21v-8h10v8M7 17h10"/></svg>
           Estoque</button>
@@ -152,6 +155,33 @@
             As demais vêm do histórico do Sankhya, que pode estar desatualizado.</p>
           <div class="tabela-wrap grande"><table id="co-tabela-bens"></table></div>
         </section>
+      </main>
+
+      <!-- VISITAS TÉCNICAS -->
+      <main id="aba-visitas" class="aba oculto">
+        <div class="resumo" id="vt-resumo"></div>
+        <div class="filtros vt-barra">
+          <div class="vt-nav"><button class="secundario" id="vt-ant" title="Anterior">‹</button><b id="vt-periodo"></b><button class="secundario" id="vt-prox" title="Próximo">›</button>
+            <button class="secundario" id="vt-hoje">Hoje</button></div>
+          <nav class="subabas vt-modo" id="vt-modo"><button data-modo="semana" class="ativa">Semana</button><button data-modo="mes">Mês</button></nav>
+          <select id="vt-filtro-tec"></select>
+          <span class="vt-espaco"></span>
+          <button id="vt-nova">Nova visita</button>
+          <button class="secundario" id="vt-sugerir">Sugerir escala</button>
+          <button class="secundario" id="vt-escalas">Escalas fixas</button>
+          <button class="secundario" id="vt-tecnicos">Técnicos</button>
+        </div>
+        <div class="vt-topo">
+          <div class="vt-mapa-box"><div id="vt-mapa"></div>
+            <div class="vt-legenda"><span><i style="background:#e5484d"></i>Demanda sem agenda</span><span><i style="background:#3b82f6"></i>Agendada (cor do técnico)</span><span><i style="background:#8f8274"></i>Sem visita</span></div></div>
+          <section class="painel vt-lado">
+            <nav class="subabas" id="vt-subabas"><button data-vt="rota" class="ativa">Rota do dia</button><button data-vt="demandas">Demandas</button><button data-vt="clientes">Clientes</button></nav>
+            <div class="vt-sub" id="vt-rota"></div>
+            <div class="vt-sub oculto" id="vt-demandas"></div>
+            <div class="vt-sub oculto" id="vt-clientes"><div class="filtros"><input id="vt-busca" type="search" placeholder="Buscar cliente..."><span id="vt-geo-acoes"></span></div><div id="vt-clientes-lista"></div></div>
+          </section>
+        </div>
+        <section class="painel"><div id="vt-agenda"></div></section>
       </main>
 
       <!-- ESTOQUE -->
@@ -340,5 +370,6 @@
   <script src="vendor/pdfjs/pdf.min.js"></script>
   <script src="utensilios.js"></script>
   <script src="comodatos.js"></script>
+  <script src="visitas.js"></script>
 </body>
 </html>
