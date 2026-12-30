@@ -75,9 +75,9 @@ a.t-bt-rota { background: var(--terracota); color: #fff; border-radius: 12px; pa
 .t-dia li.concluida { text-decoration: line-through; color: var(--sutil); }
 
 /* mês */
-.t-mes { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 8px; }
+.t-mes { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
 .t-mes .cab { text-align: center; font-size: 11px; color: var(--sutil); padding: 4px 0; text-transform: uppercase; }
-.t-mes button { aspect-ratio: 1; padding: 4px; background: var(--card); border: 1px solid var(--linha); color: var(--texto); border-radius: 10px; font-weight: 500; font-size: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.t-mes button { min-width: 0; min-height: 0; aspect-ratio: 1; padding: 4px; background: var(--card); border: 1px solid var(--linha); color: var(--texto); border-radius: 10px; font-weight: 500; font-size: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
 .t-mes button.fora { opacity: .35; }
 .t-mes button.hoje { border-color: var(--ouro); }
 .t-mes button i { font-style: normal; font-size: 11px; background: var(--terracota); color: #fff; border-radius: 999px; padding: 0 6px; min-width: 18px; }

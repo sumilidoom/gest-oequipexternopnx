@@ -497,3 +497,5 @@ button.perigo { color: var(--bordo-claro); }
 .vf-motivo p { margin: 0 0 4px; }
 .vt-tec-cab { flex-wrap: wrap; }
 #pn-convite-esc { padding: 16px 36px 0; } #pn-convite-esc:empty { display: none; } #pn-convite-esc .pn-convite { margin: 0; }
+/* barra e fundo do celular: só aparecem em celular.css */
+#cel-barra, #cel-fundo { display: none; }
