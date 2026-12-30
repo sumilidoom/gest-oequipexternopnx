@@ -129,6 +129,7 @@ function telaDia() {
     ${url ? `<a class="t-bt-rota" href="${url}" target="_blank" rel="noopener">Abrir rota do dia no Google Maps</a>` : ''}
     ${l.map((v, k) => cartao(v, k + 1)).join('')}`
   box.querySelectorAll('[data-concluir]').forEach((b) => b.addEventListener('click', () => folha(Number(b.dataset.concluir), 'CONCLUIDA')))
+  box.querySelectorAll('[data-fotos]').forEach((el) => mostrarFotos(el, st.visitas.find((v) => v.id === Number(el.dataset.fotos)).fotos))
   box.querySelectorAll('[data-nao]').forEach((b) => b.addEventListener('click', () => folha(Number(b.dataset.nao), 'NAO_REALIZADA')))
 }
 function cartao(v, n) {
@@ -146,6 +147,7 @@ function cartao(v, n) {
     ${eq ? `<div class="t-bloco"><b>Equipamentos</b><p>${eq}</p></div>` : ''}
     ${v.defeito ? `<div class="t-bloco"><b>Defeito / o que fazer</b><p>${esc(v.defeito)}</p></div>` : ''}
     ${v.solucao ? `<div class="t-bloco"><b>O que foi feito</b><p>${esc(v.solucao)}</p></div>` : ''}
+    ${(v.fotos || []).length ? `<div class="t-bloco"><b>Fotos do conserto</b><div class="t-fotos" data-fotos="${v.id}">${v.fotos.map(() => '<span class="t-foto"></span>').join('')}</div></div>` : ''}
     ${!fechada || nav ? `<div class="t-acoes">
       ${nav ? `<a class="largo" href="${nav}" target="_blank" rel="noopener">Ir até o cliente (Google Maps)</a>` : ''}
       ${podeEncerrar ? `<button data-concluir="${v.id}">Concluir</button><button class="sec" data-nao="${v.id}">Não realizada</button>` : ''}
@@ -183,32 +185,113 @@ function telaMes(ini) {
   document.querySelectorAll('[data-dia]').forEach((el) => el.addEventListener('click', () => { st.modo = 'dia'; st.ref = el.dataset.dia; carregar() }))
 }
 
+// ---------- fotos ----------
+async function mostrarFotos(el, fotos) {
+  const { data: l } = await sb.storage.from('visitas-fotos').createSignedUrls(fotos, 3600)
+  if (!el.isConnected) return
+  el.innerHTML = (l || []).filter((x) => x.signedUrl).map((x) => `<a class="t-foto" href="${esc(x.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(x.signedUrl)}" alt="Foto do conserto" loading="lazy"></a>`).join('') || '<p>Não foi possível abrir as fotos agora.</p>'
+}
+// reduz para até 1600 px em JPEG: envia rápido mesmo com sinal fraco
+async function reduzirFoto(arq) {
+  const url = URL.createObjectURL(arq)
+  try {
+    const img = await new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => erro(new Error('formato')); i.src = url })
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight))
+    const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k)
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+    const b = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.82))
+    if (!b) throw new Error('formato')
+    return b
+  } catch {
+    // o navegador não abriu a imagem: envia o original se for uma foto aceita
+    if (/^image\/(jpeg|png|webp|heic|heif)$/.test(arq.type) && arq.size <= 10485760) return arq
+    throw new Error('Não consegui abrir esta foto. Tire outra pelo botão “Tirar foto”.')
+  } finally { URL.revokeObjectURL(url) }
+}
+
 // ---------- concluir / não realizada ----------
+const MAX_FOTOS = 6
+const rascunho = {
+  ler: (id) => { try { return localStorage.getItem('pnx-tec-texto-' + id) || '' } catch { return '' } },
+  gravar: (id, t) => { try { if (t) localStorage.setItem('pnx-tec-texto-' + id, t); else localStorage.removeItem('pnx-tec-texto-' + id) } catch { /* sem armazenamento */ } },
+}
+let fecharFolha = () => {}
 function folha(id, status) {
   const v = st.visitas.find((x) => x.id === id)
   const concluir = status === 'CONCLUIDA'
+  const fotos = [] // { blob, url, caminho }
+  let enviando = false
   $('t-folha-caixa').innerHTML = `
     <h2>${concluir ? 'Concluir visita' : 'Visita não realizada'}</h2>
     <div class="t-end">${esc(v?.cliente || '')}</div>
-    <label>${concluir ? 'O que foi feito' : 'Motivo'} <textarea id="t-texto" rows="4" placeholder="${concluir ? 'Ex.: trocado o termostato, equipamento gelando' : 'Ex.: loja fechada, responsável ausente'}"></textarea></label>
+    ${concluir ? `<div class="t-foto-area">
+      <b>Foto do conserto</b>
+      <div class="t-fotos" id="t-fotos"></div>
+      <div class="t-foto-bt">
+        <label class="t-bt-foto" id="t-lb-camera">Tirar foto<input type="file" id="t-camera" accept="image/*" capture="environment"></label>
+        <label class="t-bt-foto sec" id="t-lb-galeria">Escolher da galeria<input type="file" id="t-galeria" accept="image/*" multiple></label>
+      </div></div>` : ''}
+    <label>${concluir ? 'O que foi feito' : 'Motivo'} <textarea id="t-texto" rows="3" placeholder="${concluir ? 'Ex.: trocado o termostato, equipamento gelando' : 'Ex.: loja fechada, responsável ausente'}">${esc(concluir ? rascunho.ler(id) : '')}</textarea></label>
     ${concluir ? '' : '<p class="t-end">A visita volta para o escritório reagendar.</p>'}
+    <p class="t-erro" id="t-folha-erro" role="alert"></p>
     <div class="t-acoes"><button class="sec" id="t-cancelar">Voltar</button><button id="t-confirmar">${concluir ? 'Concluir' : 'Registrar'}</button></div>`
   $('t-folha').classList.remove('oculto')
-  setTimeout(() => $('t-texto').focus(), 50)
-  $('t-cancelar').onclick = () => $('t-folha').classList.add('oculto')
-  $('t-confirmar').onclick = async (ev) => {
-    const texto = $('t-texto').value.trim()
-    if (!texto) return aviso(concluir ? 'Descreva o que foi feito.' : 'Informe o motivo.')
-    ev.target.disabled = true
-    const { error } = await sb.rpc('cmd_tec_visita_status', { p_id: id, p_status: status, p_texto: texto })
-    ev.target.disabled = false
-    if (error) return aviso(erroMsg(error), 7000)
-    $('t-folha').classList.add('oculto')
-    aviso(concluir ? 'Visita concluída.' : 'Registrado. O escritório vai reagendar.')
-    carregar()
+  const erro = (m) => { $('t-folha-erro').textContent = m || '' }
+  const fechar = () => { fotos.forEach((f) => URL.revokeObjectURL(f.url)); $('t-folha').classList.add('oculto'); fecharFolha = () => {} }
+  // toque fora só fecha se não houver foto para perder
+  fecharFolha = () => { if (!enviando && !fotos.length) fechar() }
+  $('t-cancelar').onclick = () => { if (!enviando && (!fotos.length || confirm('Sair sem concluir? As fotos tiradas serão descartadas.'))) fechar() }
+  if (!concluir) setTimeout(() => $('t-texto').focus(), 50)
+  else {
+    $('t-texto').addEventListener('input', () => rascunho.gravar(id, $('t-texto').value))
+    const desenharFotos = () => {
+      $('t-fotos').innerHTML = fotos.map((f, k) => `<span class="t-foto"><img src="${f.url}" alt="Foto ${k + 1}"><button type="button" data-tirar="${k}" aria-label="Remover foto ${k + 1}">✕</button></span>`).join('')
+      $('t-lb-camera').firstChild.textContent = fotos.length ? 'Tirar outra foto' : 'Tirar foto'
+      document.querySelector('.t-foto-bt').classList.toggle('oculto', fotos.length >= MAX_FOTOS)
+      $('t-fotos').querySelectorAll('[data-tirar]').forEach((b) => b.addEventListener('click', () => { if (enviando) return; URL.revokeObjectURL(fotos.splice(Number(b.dataset.tirar), 1)[0].url); desenharFotos() }))
+    }
+    const receber = async (ev) => {
+      const l = [...ev.target.files]; ev.target.value = ''; erro('')
+      if (l.length > MAX_FOTOS - fotos.length) erro(`São no máximo ${MAX_FOTOS} fotos por visita.`)
+      for (const arq of l.slice(0, MAX_FOTOS - fotos.length)) {
+        try { const blob = await reduzirFoto(arq); fotos.push({ blob, url: URL.createObjectURL(blob), caminho: null }) } catch (e) { erro(e.message) }
+      }
+      desenharFotos()
+    }
+    $('t-camera').addEventListener('change', receber); $('t-galeria').addEventListener('change', receber)
+  }
+  $('t-confirmar').onclick = async () => {
+    const bt = $('t-confirmar'), texto = $('t-texto').value.trim()
+    if (concluir && !fotos.length) return erro('Tire a foto do conserto para concluir.')
+    if (!texto) { $('t-texto').focus(); return erro(concluir ? 'Descreva o que foi feito.' : 'Informe o motivo.') }
+    erro(''); enviando = true; bt.disabled = true; $('t-cancelar').disabled = true
+    try {
+      if (concluir) {
+        for (const [k, f] of fotos.entries()) {
+          if (f.caminho) continue // já subiu numa tentativa anterior
+          bt.textContent = `Enviando foto ${k + 1} de ${fotos.length}…`
+          const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' }[f.blob.type] || 'jpg'
+          const caminho = `${id}/${Date.now()}-${k + 1}.${ext}`
+          const { error } = await sb.storage.from('visitas-fotos').upload(caminho, f.blob, { contentType: f.blob.type || 'image/jpeg' })
+          if (error) throw new Error('A foto não foi enviada. Confira o sinal do celular e toque em Concluir de novo.')
+          f.caminho = caminho
+        }
+        bt.textContent = 'Concluindo…'
+      }
+      const { error } = concluir ? await sb.rpc('cmd_tec_visita_concluir', { p_id: id, p_texto: texto, p_fotos: fotos.map((f) => f.caminho) })
+        : await sb.rpc('cmd_tec_visita_status', { p_id: id, p_status: status, p_texto: texto })
+      if (error) throw error
+      rascunho.gravar(id, ''); fechar()
+      aviso(concluir ? 'Visita concluída.' : 'Registrado. O escritório vai reagendar.')
+      carregar()
+    } catch (e) {
+      const m = erroMsg(e)
+      erro(/fetch|network|load failed/i.test(m) ? 'Sem conexão. Nada foi perdido: tente de novo quando o sinal voltar.' : m.charAt(0).toUpperCase() + m.slice(1))
+      bt.disabled = false; bt.textContent = concluir ? 'Concluir' : 'Registrar'; $('t-cancelar').disabled = false
+    } finally { enviando = false }
   }
 }
-$('t-folha').addEventListener('click', (e) => { if (e.target.id === 't-folha') $('t-folha').classList.add('oculto') })
+$('t-folha').addEventListener('click', (e) => { if (e.target.id === 't-folha') fecharFolha() })
 
 // ---------- navegação ----------
 document.querySelectorAll('#t-modos button').forEach((b) => b.addEventListener('click', () => { st.modo = b.dataset.modo; carregar() }))

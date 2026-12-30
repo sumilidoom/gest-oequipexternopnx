@@ -659,9 +659,14 @@ async function vtVisitaForm(v, padrao) {
       ${f.equipamentos.length ? `<dt>Equipamentos</dt><dd>${f.equipamentos.map((e) => esc(e.descricao || '') + (e.codbem ? ` <span class="chip">${esc(e.codbem)}</span>` : '')).join('<br>')}</dd>` : ''}
       ${v.defeito ? `<dt>Problema</dt><dd>${esc(v.defeito)}</dd>` : ''}
       ${v.solucao ? `<dt>O que foi feito</dt><dd>${esc(v.solucao)}</dd>` : ''}
+      ${(v.fotos || []).length ? `<dt>Fotos</dt><dd class="vf-fotos" id="vf-fotos">Carregando…</dd>` : ''}
       ${v.concluido_por ? `<dt>Concluída por</dt><dd>${esc(v.concluido_por)} em ${new Date(v.concluido_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</dd>` : ''}
     </dl></div>`)
   $('co-gaveta').classList.add('estreita')
+  if ($('vf-fotos')) sb.storage.from('visitas-fotos').createSignedUrls(v.fotos, 3600).then(({ data }) => {
+    const box = $('vf-fotos'); if (!box) return
+    box.innerHTML = (data || []).filter((x) => x.signedUrl).map((x) => `<a href="${esc(x.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(x.signedUrl)}" alt="Foto do conserto"></a>`).join('') || 'Não foi possível abrir as fotos.'
+  })
 
   // ----- cliente -----
   const cartaoCliente = () => {

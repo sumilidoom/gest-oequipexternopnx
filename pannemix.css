@@ -481,3 +481,5 @@ button.perigo { color: var(--bordo-claro); }
 @media (max-width: 1100px) { #vt-mapa { height: 400px; } }
 .vt-tec-cab:hover { background: none; text-decoration: underline; }
 .vt-chip:hover { background: var(--card); border-color: var(--ouro); }
+.vf-dados .vf-fotos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.vf-fotos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; border: 1px solid var(--linha); display: block; }

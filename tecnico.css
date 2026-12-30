@@ -89,3 +89,20 @@ a.t-bt-rota { background: var(--terracota); color: #fff; border-radius: 12px; pa
 .t-folha-caixa h2 { margin: 0 0 4px; font-size: 18px; }
 .t-folha-caixa .t-acoes { margin-top: 16px; }
 .t-aviso { position: fixed; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 16px); background: var(--card-2); border: 1px solid var(--linha-forte); border-left: 4px solid var(--terracota); border-radius: 12px; padding: 12px 14px; z-index: 30; }
+
+/* fotos do conserto */
+.t-folha-caixa { max-height: 92vh; overflow-y: auto; }
+.t-foto-area { margin-top: 14px; }
+.t-foto-area > b { display: block; font-size: 13px; font-weight: 500; color: var(--texto-2); margin-bottom: 8px; }
+.t-fotos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.t-fotos:empty { display: none; }
+.t-foto { position: relative; display: block; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--card-2); border: 1px solid var(--linha); }
+.t-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.t-foto button { position: absolute; top: 4px; right: 4px; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: rgba(0,0,0,.7); font-size: 14px; }
+.t-foto-bt { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.t-bt-foto { margin: 0; display: flex; align-items: center; justify-content: center; text-align: center; min-height: 48px; padding: 10px; border-radius: 12px; background: var(--ouro); color: #1a1410; font-size: 15px; font-weight: 600; cursor: pointer; position: relative; }
+.t-bt-foto.sec { background: transparent; color: var(--texto); border: 1px solid var(--linha-forte); font-weight: 500; }
+.t-bt-foto input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; padding: 0; }
+.t-bt-foto:focus-within { outline: 2px solid var(--texto); outline-offset: 2px; }
+.t-folha-caixa .t-erro { text-align: left; }
+.t-folha-caixa .t-erro:empty { display: none; }
