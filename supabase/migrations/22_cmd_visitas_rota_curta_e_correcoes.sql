@@ -1,4 +1,4 @@
--- 22: PENDENTE DE APLICAR (o Supabase pediu confirmação do Antony por causa do "drop").
+-- 22: aplicada em 30/12/2026, depois da 26.
 -- 1) o servidor (service_role) volta a enxergar as posições do módulo de técnicos
 create or replace function public.cmd_tec_locais_geo()
 returns table (codparc integer, lat numeric, lng numeric, endereco text)
