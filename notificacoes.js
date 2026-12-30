@@ -17,6 +17,8 @@
     const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
     return d.toDateString() === new Date().toDateString() ? `hoje, ${hora}` : `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}, ${hora}`
   }
+  // Navegador Pannemix com avisos em segundo plano: a página avisos.html dá sinal de vida
+  const fundoVivo = () => Date.now() - Number(lerLocal('pn-fundo') || 0) < 120000
   const params = (url) => new URLSearchParams(String(url || '').replace(/^#/, ''))
 
   async function carregar(avisarNovas) {
@@ -29,13 +31,14 @@
     desenhar()
   }
   function chegou(novas) {
+    if (document.hasFocus()) guardar('pn-visto', String(Math.max(Number(lerLocal('pn-visto') || 0), ...novas.map((n) => n.id))))
     const n = novas[0]
     const t = $e(`<button class="pn-toast" type="button"><b>${esc(novas.length > 1 ? `${novas.length} avisos novos` : n.titulo)}</b><span>${esc(novas.length > 1 ? novas.map((x) => x.titulo).slice(0, 3).join(' · ') : n.corpo)}</span></button>`)
     t.addEventListener('click', () => { t.remove(); novas.length > 1 ? abrirPainel(true) : ir(n) })
     document.querySelectorAll('.pn-toast').forEach((x) => x.remove())
     document.body.appendChild(t); setTimeout(() => t.remove(), 9000)
     // sem push neste navegador (ex.: Navegador Pannemix): o próprio sistema mostra o aviso enquanto está aberto
-    if (estado === 'local' && !document.hasFocus()) for (const x of novas.slice(0, 3)) try { const w = new Notification(x.titulo, { body: x.corpo, icon: 'icones/icone-192.png', tag: 'cmd-' + x.id }); w.onclick = () => { window.focus(); w.close(); ir(x) } } catch { /* navegador sem suporte */ }
+    if (estado === 'local' && !fundoVivo() && !document.hasFocus()) for (const x of novas.slice(0, 3)) try { const w = new Notification(x.titulo, { body: x.corpo, icon: 'icones/icone-192.png', tag: 'cmd-' + x.id }); w.onclick = () => { window.focus(); w.close(); ir(x) } } catch { /* navegador sem suporte */ }
   }
   async function ler(ids) {
     const agora = new Date().toISOString()
@@ -78,6 +81,7 @@
     if (!('Notification' in window)) { estado = iOS && !instalado() ? 'ios' : 'sem'; return }
     if (Notification.permission === 'denied') { estado = 'bloqueado'; return }
     if (Notification.permission === 'default' || lerLocal('pn-desligado-' + c.app)) { estado = 'desligado'; return }
+    if (fundoVivo()) { estado = 'fundo'; return }
     if (!temPush()) { estado = 'local'; return }
     try { await inscrever(); estado = 'ligado' } catch (e) { estado = e.message === 'servidor' ? 'falha' : 'local' }
   }
@@ -86,17 +90,24 @@
     guardar('pn-desligado-' + c.app, null)
     try { if (Notification.permission === 'default') await Notification.requestPermission() } catch { /* segue para o estado */ }
     await verEstado()
+    if (estado === 'local' && c.app === 'escritorio') await ligarFundo()
     desenhar(); convite()
-    if (estado === 'ligado' || estado === 'local') await c.sb.rpc('cmd_notif_teste')
+    if (['ligado', 'local', 'fundo'].includes(estado)) await c.sb.rpc('cmd_notif_teste')
   }
-  async function desligar() {
+  // pede ao Navegador Pannemix para continuar avisando depois de fechar a janela
+  async function ligarFundo() {
+    window.open(new URL('avisos.html?ligar=1', location.href).href, '_blank')
+    for (let i = 0; i < 20; i++) { await new Promise((r) => setTimeout(r, 1000)); if (fundoVivo()) { estado = 'fundo'; return } }
+  }
+  async function desligar(manual) {
+    if (manual && estado === 'fundo') { window.open(new URL('avisos.html?desligar=1', location.href).href, '_blank'); guardar('pn-fundo', null) }
     try { const s = await reg?.pushManager?.getSubscription(); if (s) { await c.sb.rpc('cmd_notif_aparelho_desligar', { p_endpoint: s.endpoint }); await s.unsubscribe() } } catch { /* já desligado */ }
   }
   const AVISO = {
     desligado: ['Receba os avisos neste aparelho', 'Mesmo com o sistema fechado.', 'Ativar notificações'],
     ios: ['No iPhone, instale primeiro', 'Toque em Compartilhar, depois em “Adicionar à Tela de Início”. Abra pelo ícone novo e ative aqui.', ''],
     bloqueado: ['Notificações bloqueadas', 'Toque no cadeado ao lado do endereço do site, libere as notificações e recarregue a página.', ''],
-    local: ['Avisos só com o sistema aberto', 'Este navegador não recebe avisos com o sistema fechado. Para isso, ative também no celular ou no Chrome.', ''],
+    local: ['Este computador só avisa com o sistema aberto', 'Ligue para receber também com a janela fechada.', 'Avisar com a janela fechada'],
     falha: ['Não deu para ativar agora', 'O servidor não respondeu.', 'Tentar de novo'],
     sem: ['Este navegador não tem notificações', 'Use o Chrome ou o Edge atualizado. A lista aqui continua funcionando.', ''],
   }
@@ -104,7 +115,7 @@
   // convite na tela principal, até ativar ou dispensar por 7 dias
   function convite() {
     if (!c.convite) return
-    const mostrar = ['desligado', 'ios'].includes(estado) && Date.now() - Number(lerLocal('pn-convite') || 0) > 7 * 864e5
+    const mostrar = ['desligado', 'ios', 'local'].includes(estado) && Date.now() - Number(lerLocal('pn-convite') || 0) > 7 * 864e5
     c.convite.innerHTML = mostrar ? `<div class="pn-convite">${blocoAviso(estado)}<button type="button" class="pn-x" data-pn="depois" aria-label="Agora não">✕</button></div>` : ''
     c.convite.querySelector('[data-pn=ativar]')?.addEventListener('click', (ev) => ativar(ev.currentTarget))
     c.convite.querySelector('[data-pn=depois]')?.addEventListener('click', () => { guardar('pn-convite', String(Date.now())); convite() })
@@ -124,7 +135,7 @@
       p.innerHTML = `<header><button type="button" class="pn-link" data-pn="voltar">‹ Voltar</button><b>O que avisar no aparelho</b><button type="button" class="pn-x" data-pn="fechar" aria-label="Fechar">✕</button></header>
         <div class="pn-corpo">${blocoAviso(estado)}${Object.entries(c.categorias).map(([k, [n, d]]) => `<label class="pn-pref"><span><b>${esc(n)}</b><small>${esc(d)}</small></span><input type="checkbox" role="switch" data-cat="${k}" ${prefs[k] === false ? '' : 'checked'}></label>`).join('')}
         <p class="pn-nota">O que você desligar continua aparecendo na lista do sino.</p>
-        ${['ligado', 'local'].includes(estado) ? '<div class="pn-bts"><button type="button" class="pn-sec" data-pn="teste">Enviar um teste</button><button type="button" class="pn-sec" data-pn="desligar">Desativar neste aparelho</button></div>' : ''}</div>`
+        ${['ligado', 'local', 'fundo'].includes(estado) ? '<div class="pn-bts"><button type="button" class="pn-sec" data-pn="teste">Enviar um teste</button><button type="button" class="pn-sec" data-pn="desligar">Desativar neste aparelho</button></div>' : ''}</div>`
     } else {
       p.innerHTML = `<header><b>Notificações</b>${naoLidas ? '<button type="button" class="pn-link" data-pn="todas">Ler todas</button>' : ''}<button type="button" class="pn-link" data-pn="prefs">Ajustes</button><button type="button" class="pn-x" data-pn="fechar" aria-label="Fechar">✕</button></header>
         <div class="pn-corpo">${blocoAviso(estado)}${lista.map((n) => `<button type="button" class="pn-item ${n.lida_em ? '' : 'nova'}" data-n="${n.id}"><i></i><span><b>${esc(n.titulo)}</b>${n.corpo ? `<span>${esc(n.corpo)}</span>` : ''}<small>${quando(n.criado_em)}</small></span></button>`).join('') || '<p class="pn-vazio">Nenhum aviso ainda.</p>'}</div>`
@@ -138,7 +149,7 @@
     }))
     const acao = { ativar: (b) => ativar(b), fechar: () => abrirPainel(false), voltar: () => { vista = 'lista'; desenhar() }, prefs: () => { vista = 'prefs'; desenhar() }, todas: () => ler(null),
       teste: async (b) => { b.disabled = true; await c.sb.rpc('cmd_notif_teste'); b.textContent = 'Teste enviado' },
-      desligar: async () => { guardar('pn-desligado-' + c.app, '1'); await desligar(); estado = 'desligado'; desenhar() } }
+      desligar: async () => { guardar('pn-desligado-' + c.app, '1'); await desligar(true); estado = 'desligado'; desenhar() } }
     p.querySelectorAll('[data-pn]').forEach((b) => b.addEventListener('click', () => acao[b.dataset.pn](b)))
   }
 
@@ -159,6 +170,8 @@
       c.sb.channel('cmd-notif-' + uid).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'cmd_notificacoes', filter: 'user_id=eq.' + uid }, puxar).subscribe()
       setInterval(() => carregar(true), 60000)
       document.addEventListener('visibilitychange', () => { if (!document.hidden) carregar(true) })
+      const doFundo = () => { let a = null; try { a = JSON.parse(lerLocal('pn-abrir')) } catch { /* vazio */ } if (!a || Date.now() - a.em > 60000) return; guardar('pn-abrir', null); if (a.id) ler([a.id]); if (a.url) c.abrir(params(a.url)); else if (a.painel) abrirPainel(true) }
+      if (c.app === 'escritorio') { addEventListener('storage', (e) => { if (e.key === 'pn-abrir' && e.newValue) doFundo() }); doFundo() }
       if (location.hash.includes('=')) { const h = location.hash; history.replaceState(null, '', location.pathname + location.search); c.abrir(params(h)) }
       await verEstado(); desenhar(); convite()
     },

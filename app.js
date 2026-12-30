@@ -79,7 +79,7 @@ async function entrarNoApp() {
   $('usuario-logado').textContent = data?.user?.app_metadata?.nomusu || ''
   $('tela-login').classList.add('oculto')
   $('tela-app').classList.remove('oculto')
-  PnxNotif.iniciar({ sb, app: 'escritorio', alvo: $('pn-alvo'), abrir: abrirPorAviso, categorias: {
+  PnxNotif.iniciar({ sb, app: 'escritorio', alvo: $('pn-alvo'), convite: $('pn-convite-esc'), abrir: abrirPorAviso, categorias: {
     APROVACAO: ['Aprovações', 'Solicitação nova para aprovar, aprovada ou reprovada'],
     OCORRENCIA: ['Comodatos', 'Ocorrência nova, mudança de situação e comentários'],
     NOTA: ['Notas no Sankhya', 'Nota gerada, confirmada, cancelada ou com erro'],

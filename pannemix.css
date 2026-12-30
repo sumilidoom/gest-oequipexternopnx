@@ -496,3 +496,4 @@ button.perigo { color: var(--bordo-claro); }
 .vf-motivo label { display: block; margin-top: 10px; } .vf-motivo label input, .vf-motivo label textarea { margin-top: 5px; }
 .vf-motivo p { margin: 0 0 4px; }
 .vt-tec-cab { flex-wrap: wrap; }
+#pn-convite-esc { padding: 16px 36px 0; } #pn-convite-esc:empty { display: none; } #pn-convite-esc .pn-convite { margin: 0; }
