@@ -6,7 +6,12 @@
   <title>Comodatos Pannemix</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Yellowtail&display=swap" />
-  <link rel="stylesheet" href="pannemix.css" />
+  <link rel="stylesheet" href="pannemix.css?v=4" />
+  <link rel="stylesheet" href="notificacoes.css?v=4" />
+  <link rel="manifest" href="app.webmanifest" />
+  <link rel="icon" href="icones/icone-192.png" />
+  <link rel="apple-touch-icon" href="icones/apple-180.png" />
+  <meta name="theme-color" content="#14100d" />
 </head>
 <body>
   <!-- Marca Pannemix: desenho do trigo (reaproveitado no login e no menu) -->
@@ -92,6 +97,7 @@
       <header class="cabecalho">
         <div><h1 id="titulo-pagina">Painel de comodatos</h1>
           <span class="sutil" id="sub-pagina">Equipamentos da Pannemix em cada cliente, atualizados pelo Sankhya</span></div>
+        <div id="pn-alvo"></div>
       </header>
 
       <!-- PAINEL -->
@@ -175,9 +181,10 @@
           <div class="vt-mapa-box"><div id="vt-mapa"></div><div id="vt-mapa-aviso"></div>
             <div class="vt-legenda"><span><i style="background:#e5484d"></i>Demanda sem agenda</span><span><i style="background:#3b82f6"></i>Agendada (cor do técnico)</span><span><i style="background:#8f8274"></i>Sem visita</span></div></div>
           <section class="painel vt-lado">
-            <nav class="subabas" id="vt-subabas"><button data-vt="rota" class="ativa">Rota do dia</button><button data-vt="demandas">Demandas</button><button data-vt="clientes">Clientes</button></nav>
+            <nav class="subabas" id="vt-subabas"><button data-vt="rota" class="ativa">Rota do dia</button><button data-vt="demandas">Demandas</button><button data-vt="pecas">Peças <span id="vt-qtd-pecas" class="selo"></span></button><button data-vt="clientes">Clientes</button></nav>
             <div class="vt-sub" id="vt-rota"></div>
             <div class="vt-sub oculto" id="vt-demandas"></div>
+            <div class="vt-sub oculto" id="vt-pecas"></div>
             <div class="vt-sub oculto" id="vt-clientes"><div class="filtros"><input id="vt-busca" type="search" placeholder="Buscar cliente..."><span id="vt-geo-acoes"></span></div><div id="vt-clientes-lista"></div></div>
           </section>
         </div>
@@ -366,10 +373,12 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="app.js"></script>
+  <script src="notificacoes.js?v=4"></script>
+  <script src="app.js?v=4"></script>
   <script src="vendor/pdfjs/pdf.min.js"></script>
   <script src="utensilios.js"></script>
-  <script src="comodatos.js"></script>
-  <script src="visitas.js"></script>
+  <script src="comodatos.js?v=4"></script>
+  <script src="visitas.js?v=4"></script>
+
 </body>
 </html>

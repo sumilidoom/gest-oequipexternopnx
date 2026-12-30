@@ -10,6 +10,11 @@ const vt = {
 }
 const VT_TIPOS = { CONSERTO: 'Conserto', PREVENTIVA: 'Preventiva', INSTALACAO: 'Instalação', RETIRADA: 'Retirada', OUTRO: 'Outro' }
 const VT_STATUS = { PENDENTE: ['Sem agenda', 'alerta'], AGENDADA: ['Agendada', 'ok'], CONCLUIDA: ['Concluída', 'cinza'], NAO_REALIZADA: ['Não realizada', 'erro'], CANCELADA: ['Cancelada', 'cinza'] }
+// visita encerrada com a peça em conserto numa empresa terceira
+const vtSit = (v) => (v.parcial ? ['Resolvida parcialmente', 'alerta'] : VT_STATUS[v.status])
+const vtAberta = (v) => ['PENDENTE', 'AGENDADA'].includes(v.status)
+const vtEspera = (v) => v.status === 'PENDENTE' && v.peca_instalar?.situacao === 'NO_TERCEIRO' // retorno esperando a peça
+const vtPecas = () => vt.visitas.filter((v) => vtAberta(v) && ['NO_TERCEIRO', 'VOLTOU'].includes(v.peca_instalar?.situacao))
 const VT_DIAS = ['', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
 const VT_DIAS_LONGO = ['', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo']
 const vtErro = (e) => aviso('Erro: ' + (e?.message || e), 9000)
@@ -83,15 +88,17 @@ async function vtRecarregarDados() {
 
 function vtResumo() {
   const { ini, fim } = vtPeriodo()
-  const pend = vt.visitas.filter((v) => v.status === 'PENDENTE').length
+  const pend = vt.visitas.filter((v) => v.status === 'PENDENTE' && !vtEspera(v)).length
+  const pecas = vtPecas()
   const noPeriodo = vt.visitas.filter((v) => v.data && v.data >= ini && v.data <= fim && v.status !== 'CANCELADA' && (!vt.filtroTec || String(v.tecnico_id) === vt.filtroTec))
-  const feitas = noPeriodo.filter((v) => v.status === 'CONCLUIDA').length
+  const feitas = noPeriodo.filter((v) => v.status === 'CONCLUIDA' && !v.parcial).length
   const semGeo = vt.clientes.filter((c) => c.lat == null).length
   const card = (cor, rot, val, extra = '') => `<div class="kpi ${cor} ${extra}"><div><span>${rot}</span><b>${val}</b></div></div>`
   $('vt-resumo').innerHTML = card('alerta', 'Demandas sem agenda', num(pend), pend ? 'ativo' : '') +
     card('terracota', vt.modo === 'semana' ? 'Visitas na semana' : 'Visitas no mês', num(noPeriodo.length)) +
     card('ouro', 'Concluídas no período', num(feitas)) +
-    card('creme', 'Clientes sem localização', num(semGeo))
+    (semGeo ? card('creme', 'Clientes sem localização', num(semGeo)) : card('creme', 'Peças em conserto', num(pecas.length)))
+  $('vt-qtd-pecas').textContent = pecas.length || ''
   $('qtd-visitas').textContent = pend || ''
 }
 
@@ -121,7 +128,7 @@ $('vt-tecnicos').addEventListener('click', () => vtTecnicos())
 $('vt-escalas').addEventListener('click', () => vtEscalas())
 
 function vtMudouPeriodo() { vtResumo(); vtDesenhar(); vtMarcadores(); vtRotasPendentes() }
-function vtDesenhar() { vtCalendario(); vtDesenharDemandas(); vtDesenharClientes(); vtPainelRota() }
+function vtDesenhar() { vtCalendario(); vtDesenharDemandas(); vtDesenharPecas(); vtDesenharClientes(); vtPainelRota() }
 
 // ---------- agenda (semana / mês) ----------
 function vtVisitasDia(data, tecId) {
@@ -131,8 +138,8 @@ function vtVisitasDia(data, tecId) {
 function vtChip(v, k, l) {
   const n = l && v.tecnico_id ? l.filter((x) => x.status !== 'NAO_REALIZADA').indexOf(v) + 1 : 0
   const atrasada = v.status === 'AGENDADA' && v.data < vtHoje()
-  const cls = v.status === 'CONCLUIDA' ? 'feita' : v.status === 'NAO_REALIZADA' ? 'falhou' : atrasada ? 'atrasada' : v.prioridade !== 'NORMAL' ? 'urgente' : ''
-  return `<button class="vt-chip ${cls}" data-visita="${v.id}" title="${esc(VT_TIPOS[v.tipo] || v.tipo)} · ${esc(v.cliente)}${v.lat == null ? ' (sem localização)' : ''}${atrasada ? ' (passou do dia e não foi concluída)' : ''}">
+  const cls = v.parcial ? 'parcial' : v.status === 'CONCLUIDA' ? 'feita' : v.status === 'NAO_REALIZADA' ? 'falhou' : atrasada ? 'atrasada' : v.prioridade !== 'NORMAL' ? 'urgente' : ''
+  return `<button class="vt-chip ${cls}" data-visita="${v.id}" title="${esc(VT_TIPOS[v.tipo] || v.tipo)} · ${esc(v.cliente)}${v.parcial ? ' (resolvida parcialmente)' : ''}${v.peca_instalar ? ' (instalar peça: ' + esc(v.peca_instalar.peca) + ')' : ''}${v.lat == null ? ' (sem localização)' : ''}${atrasada ? ' (passou do dia e não foi concluída)' : ''}">
     ${n ? `<b>${n}</b>` : ''}${esc(v.cliente)}${v.lat == null ? ' ⚠' : ''}</button>`
 }
 function vtCalendario() {
@@ -188,15 +195,50 @@ function vtCalendario() {
 // ---------- demandas sem agenda ----------
 function vtDesenharDemandas() {
   const atrasada = (v) => v.status === 'AGENDADA' && v.data < vtHoje()
-  const l = vt.visitas.filter((v) => (v.status === 'PENDENTE' || atrasada(v)) && (!vt.filtroTec || !v.tecnico_id || String(v.tecnico_id) === vt.filtroTec))
+  const l = vt.visitas.filter((v) => ((v.status === 'PENDENTE' && !vtEspera(v)) || atrasada(v)) && (!vt.filtroTec || !v.tecnico_id || String(v.tecnico_id) === vt.filtroTec))
     .sort((a, b) => atrasada(b) - atrasada(a) || ['URGENTE', 'ALTA', 'NORMAL'].indexOf(a.prioridade) - ['URGENTE', 'ALTA', 'NORMAL'].indexOf(b.prioridade) || a.id - b.id)
   $('vt-demandas').innerHTML = l.length ? l.map((v) => `
     <div class="vt-item" data-visita="${v.id}">
-      <div><b>${esc(v.cliente)}</b> ${atrasada(v) ? `<span class="tag erro">atrasada: era ${dataBR(v.data).slice(0, 5)}</span>` : ''} ${v.prioridade !== 'NORMAL' ? `<span class="tag erro">${v.prioridade}</span>` : ''} ${v.lat == null ? '<span class="tag alerta">sem localização</span>' : ''}</div>
+      <div><b>${esc(v.cliente)}</b> ${atrasada(v) ? `<span class="tag erro">atrasada: era ${dataBR(v.data).slice(0, 5)}</span>` : ''} ${v.peca_instalar?.situacao === 'VOLTOU' ? '<span class="tag ok">peça pronta</span>' : ''} ${v.prioridade !== 'NORMAL' ? `<span class="tag erro">${v.prioridade}</span>` : ''} ${v.lat == null ? '<span class="tag alerta">sem localização</span>' : ''}</div>
       <div class="sutil">${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}${(v.equipamentos || []).length ? ' · ' + v.equipamentos.map((e) => esc(e.descricao || e.codbem || '')).join(', ') : ''}</div>
       ${v.defeito ? `<div class="sutil vt-defeito">${esc(v.defeito)}</div>` : ''}
     </div>`).join('') : '<p class="sutil">Nenhuma demanda sem agenda. Crie uma visita em “Nova visita” ou clicando num cliente no mapa.</p>'
   document.querySelectorAll('#vt-demandas [data-visita]').forEach((b) => b.addEventListener('click', () => vtAbrirVisita(Number(b.dataset.visita))))
+}
+
+// ---------- peças em conserto em empresas terceiras ----------
+function vtDesenharPecas() {
+  const h = vtHoje()
+  const l = vtPecas().filter((v) => !vt.filtroTec || String(v.tecnico_id) === vt.filtroTec)
+    .sort((a, b) => (b.peca_instalar.situacao === 'VOLTOU') - (a.peca_instalar.situacao === 'VOLTOU') || String(a.peca_instalar.previsao || '9').localeCompare(String(b.peca_instalar.previsao || '9')))
+  $('vt-pecas').innerHTML = l.map((v) => { const p = v.peca_instalar; const fora = p.situacao === 'NO_TERCEIRO'; return `
+    <div class="vt-item vt-peca" data-peca="${p.id}">
+      <div><b>${esc(v.cliente)}</b> ${fora ? (p.previsao && p.previsao < h ? '<span class="tag erro">atrasada</span>' : '<span class="tag alerta">em conserto</span>') : `<span class="tag ok">${v.data ? 'instalar ' + dataBR(v.data).slice(0, 5) : 'pronta, falta agendar'}</span>`}</div>
+      <div>${esc(p.peca)} · ${esc(p.empresa)}</div>
+      <div class="sutil">Levada em ${new Date(p.levada_em).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}${v.tecnico ? ' · ' + esc(v.tecnico) : ''} · ${p.previsao ? 'previsão ' + dataBR(p.previsao).slice(0, 5) : 'sem previsão'}</div>
+      <div class="vt-peca-bt">${fora ? `<button data-voltou="${p.id}" data-v="${v.id}">A peça voltou</button><button class="secundario" data-prev="${p.id}">Mudar previsão</button>` : `<button data-abrir="${v.id}">${v.data ? 'Ver visita' : 'Agendar instalação'}</button>`}</div>
+    </div>` }).join('') || '<p class="sutil">Nenhuma peça em conserto. Quando uma visita é resolvida parcialmente, a peça aparece aqui até ser instalada.</p>'
+  $('vt-pecas').querySelectorAll('[data-abrir]').forEach((b) => b.addEventListener('click', () => vtAbrirVisita(Number(b.dataset.abrir))))
+  $('vt-pecas').querySelectorAll('[data-voltou]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; vtPecaVoltou(Number(b.dataset.voltou), Number(b.dataset.v)).finally(() => { b.disabled = false }) }))
+  $('vt-pecas').querySelectorAll('[data-prev]').forEach((b) => b.addEventListener('click', () => {
+    b.parentElement.innerHTML = `<input type="date" min="${h}" aria-label="Nova previsão"><button>Salvar</button>`
+    const box = $('vt-pecas').querySelector(`[data-peca="${b.dataset.prev}"] .vt-peca-bt`)
+    box.querySelector('input').focus()
+    box.querySelector('button').addEventListener('click', async () => {
+      const d = box.querySelector('input').value; if (!d) return aviso('Escolha a data.')
+      const { error } = await sb.rpc('cmd_peca_previsao', { p_id: Number(b.dataset.prev), p_previsao: d })
+      if (error) return vtErro(error)
+      aviso('Previsão atualizada.'); vtRecarregarDados()
+    })
+  }))
+}
+// a peça chegou: marca e já abre o retorno para escolher o dia
+async function vtPecaVoltou(id, visita) {
+  const { error } = await sb.rpc('cmd_peca_voltou', { p_id: id })
+  if (error) return vtErro(error)
+  await vtRecarregarDados()
+  aviso('Peça pronta. Escolha o dia para instalar.')
+  vtAbrirVisita(visita)
 }
 
 // ---------- clientes ----------
@@ -369,7 +411,7 @@ function vtCorCliente(c) {
   const v = vt.visitas.filter((x) => x.cliente_id === c.id && ['PENDENTE', 'AGENDADA'].includes(x.status))
   const agendada = v.find((x) => x.status === 'AGENDADA' && x.data >= ini && x.data <= fim && (!vt.filtroTec || String(x.tecnico_id) === vt.filtroTec))
   if (agendada) return agendada.tecnico_cor || '#d9822b'
-  if (v.some((x) => x.status === 'PENDENTE')) return '#e5484d'
+  if (v.some((x) => x.status === 'PENDENTE' && !vtEspera(x))) return '#e5484d'
   return '#8f8274'
 }
 function vtMarcadores() {
@@ -632,8 +674,12 @@ async function vtVisitaForm(v, padrao) {
   coAbrirGaveta(aberta ? `<div class="vf">
     <h2>${v ? 'Visita técnica' : 'Nova visita'}</h2>
     <section id="vf-cliente"></section>
+    ${v?.peca_instalar && ['NO_TERCEIRO', 'VOLTOU'].includes(v.peca_instalar.situacao) ? `<div class="vf-peca"><b>Retorno para instalar: ${esc(v.peca_instalar.peca)}</b>
+      <span>${esc(v.peca_instalar.empresa)} · ${v.peca_instalar.situacao === 'VOLTOU' ? 'peça pronta' : 'em conserto' + (v.peca_instalar.previsao ? ', previsão ' + dataBR(v.peca_instalar.previsao).slice(0, 5) : '')}</span>
+      ${v.peca_instalar.situacao === 'NO_TERCEIRO' ? '<button type="button" id="vf-voltou">A peça voltou</button>' : ''}</div>` : ''}
     ${v ? `<div class="vf-acoes" id="vf-acoes">
       <button class="vf-ok" data-acao="CONCLUIDA">Concluir</button>
+      <button class="secundario" id="vf-parcial">Resolver parcialmente</button>
       <button class="secundario" data-acao="PENDENTE">Não foi feita</button>
       <button class="secundario" id="vf-mapa">Ver no mapa</button>
     </div><div id="vf-motivo"></div>` : ''}
@@ -654,19 +700,24 @@ async function vtVisitaForm(v, padrao) {
     <h2>Visita técnica</h2>
     <section id="vf-cliente"></section>
     <dl class="vf-dados">
-      <dt>Situação</dt><dd><span class="tag ${VT_STATUS[st][1]}">${VT_STATUS[st][0]}</span></dd>
+      <dt>Situação</dt><dd><span class="tag ${vtSit(v)[1]}">${vtSit(v)[0]}</span></dd>
       <dt>Visita</dt><dd>${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.data ? ' · ' + dataBR(v.data) : ''}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}</dd>
       ${f.equipamentos.length ? `<dt>Equipamentos</dt><dd>${f.equipamentos.map((e) => esc(e.descricao || '') + (e.codbem ? ` <span class="chip">${esc(e.codbem)}</span>` : '')).join('<br>')}</dd>` : ''}
       ${v.defeito ? `<dt>Problema</dt><dd>${esc(v.defeito)}</dd>` : ''}
       ${v.solucao ? `<dt>O que foi feito</dt><dd>${esc(v.solucao)}</dd>` : ''}
       ${(v.fotos || []).length ? `<dt>Fotos</dt><dd class="vf-fotos" id="vf-fotos">Carregando…</dd>` : ''}
-      ${v.concluido_por ? `<dt>Concluída por</dt><dd>${esc(v.concluido_por)} em ${new Date(v.concluido_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</dd>` : ''}
+      ${v.peca_levada ? `<dt>Peça levada</dt><dd>${esc(v.peca_levada.peca)} para ${esc(v.peca_levada.empresa)}${v.peca_levada.previsao ? '\nPrevisão ' + dataBR(v.peca_levada.previsao) : ''}\n${{ NO_TERCEIRO: 'Ainda em conserto', VOLTOU: 'Pronta para instalar', INSTALADA: 'Instalada', ENCERRADA: 'Encerrada' }[v.peca_levada.situacao]} <button type="button" class="vf-link" data-ir="${v.peca_levada.retorno_id}">Ver retorno</button></dd>` : ''}
+      ${v.origem_id ? `<dt>Peça instalada</dt><dd>${esc(v.peca_instalar?.peca || '')} <button type="button" class="vf-link" data-ir="${v.origem_id}">Ver primeira visita</button></dd>` : ''}
+      ${v.concluido_por ? `<dt>${v.parcial ? 'Registrada por' : 'Concluída por'}</dt><dd>${esc(v.concluido_por)} em ${new Date(v.concluido_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</dd>` : ''}
     </dl></div>`)
   $('co-gaveta').classList.add('estreita')
   if ($('vf-fotos')) sb.storage.from('visitas-fotos').createSignedUrls(v.fotos, 3600).then(({ data }) => {
     const box = $('vf-fotos'); if (!box) return
     box.innerHTML = (data || []).filter((x) => x.signedUrl).map((x) => `<a href="${esc(x.signedUrl)}" target="_blank" rel="noopener"><img src="${esc(x.signedUrl)}" alt="Foto do conserto"></a>`).join('') || 'Não foi possível abrir as fotos.'
   })
+
+  document.querySelectorAll('.vf [data-ir]').forEach((b) => b.addEventListener('click', () => vtAbrirVisita(Number(b.dataset.ir))))
+  $('vf-voltou')?.addEventListener('click', () => vtPecaVoltou(v.peca_instalar.id, v.id))
 
   // ----- cliente -----
   const cartaoCliente = () => {
@@ -839,6 +890,27 @@ async function vtVisitaForm(v, padrao) {
       coFecharGaveta(); await vtRecarregarDados(); aviso(feito)
     })
   }))
+  $('vf-parcial').addEventListener('click', () => {
+    const empresas = [...new Set(vt.visitas.flatMap((x) => [x.peca_levada?.empresa, x.peca_instalar?.empresa]).filter(Boolean))].sort()
+    $('vf-motivo').innerHTML = `<div class="vf-motivo"><h4>Levar peça para conserto</h4><p class="sutil">Esta visita é encerrada como parcial e um retorno fica aberto para instalar a peça.</p>
+      <label>Peça levada <input id="vf-pc" autocomplete="off" placeholder="Ex.: compressor"></label>
+      <label>Empresa que vai consertar <input id="vf-emp" list="vf-emps" autocomplete="off" placeholder="Nome da empresa"></label><datalist id="vf-emps">${empresas.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+      <label>Previsão de volta <input type="date" id="vf-prev" min="${vtHoje()}"></label>
+      <label>O que já foi feito (opcional) <textarea id="vf-ptxt" rows="2"></textarea></label>
+      <div><button type="button" class="secundario" id="vf-mot-nao">Fechar</button><button type="button" id="vf-par-ok">Registrar</button></div></div>`
+    $('vf-motivo').scrollIntoView({ block: 'center' }); $('vf-pc').focus()
+    $('vf-mot-nao').addEventListener('click', () => { $('vf-motivo').innerHTML = '' })
+    $('vf-par-ok').addEventListener('click', async (ev) => {
+      const bt = ev.currentTarget
+      if (!$('vf-pc').value.trim()) { $('vf-pc').focus(); return aviso('Informe a peça levada.') }
+      if (!$('vf-emp').value.trim()) { $('vf-emp').focus(); return aviso('Informe a empresa.') }
+      bt.disabled = true
+      const { error } = await sb.rpc('cmd_visita_parcial', { p_id: v.id, p_texto: $('vf-ptxt').value, p_peca: $('vf-pc').value, p_empresa: $('vf-emp').value, p_previsao: $('vf-prev').value || null })
+      bt.disabled = false
+      if (error) return vtErro(error)
+      coFecharGaveta(); await vtRecarregarDados(); aviso('Registrado. A peça está na aba Peças.')
+    })
+  })
   $('vf-mapa').addEventListener('click', () => { coFecharGaveta(); vtFocarCliente(v.cliente_id) })
 }
 
@@ -851,8 +923,8 @@ function vtSugerir() {
   const dias = []
   for (let d = ini < hoje ? vtSomar(hoje, 1) : ini; d <= fim; d = vtSomar(d, 1)) if (vt.dias.includes(vtDow(d))) dias.push(d)
   if (!dias.length) return aviso('Não há dias de visita pela frente neste período.')
-  const dem = vt.visitas.filter((v) => v.status === 'PENDENTE' && v.lat != null && (!v.tecnico_id || tecs.some((t) => t.id === v.tecnico_id)))
-  const semGeo = vt.visitas.filter((v) => v.status === 'PENDENTE' && v.lat == null).length
+  const dem = vt.visitas.filter((v) => v.status === 'PENDENTE' && !vtEspera(v) && v.lat != null && (!v.tecnico_id || tecs.some((t) => t.id === v.tecnico_id)))
+  const semGeo = vt.visitas.filter((v) => v.status === 'PENDENTE' && !vtEspera(v) && v.lat == null).length
   if (!dem.length) return aviso(semGeo ? `As ${semGeo} demanda(s) estão em clientes sem localização no mapa.` : 'Não há demandas sem agenda.')
   // centro de partida (média das bases) e ângulo de cada cliente em volta dele: varredura em leque agrupa clientes vizinhos
   const cx = tecs.reduce((s, t) => s + Number(t.base_lat), 0) / tecs.length
@@ -1025,4 +1097,12 @@ function vtEscalas() {
     await vtRecarregarDados()
     vtEscalas()
   }))
+}
+
+// ---------- aberto por uma notificação ----------
+async function vtAbrirPorAviso(p) {
+  document.querySelector('.menu button[data-aba="visitas"]').click()
+  for (let i = 0; i < 100 && !(vt.carregado && vt.visitas.length + vt.clientes.length); i++) await new Promise((r) => setTimeout(r, 150))
+  if (p.get('peca')) { await vtRecarregarDados(); document.querySelector('#vt-subabas [data-vt="pecas"]').click(); document.querySelector(`#vt-pecas [data-peca="${Number(p.get('peca'))}"]`)?.scrollIntoView({ block: 'center' }) }
+  else if (p.get('visita')) { await vtRecarregarDados(); const id = Number(p.get('visita')); if (vt.visitas.some((v) => v.id === id)) vtAbrirVisita(id); else aviso('Esta visita não está mais na agenda.') }
 }

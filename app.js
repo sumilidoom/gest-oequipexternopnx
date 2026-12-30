@@ -72,15 +72,36 @@ $('form-login').addEventListener('submit', async (e) => {
   }
 })
 
-$('btn-sair').addEventListener('click', async () => { await sb.auth.signOut(); location.reload() })
+$('btn-sair').addEventListener('click', async () => { await PnxNotif.sair(); await sb.auth.signOut(); location.reload() })
 
 async function entrarNoApp() {
   const { data } = await sb.auth.getUser()
   $('usuario-logado').textContent = data?.user?.app_metadata?.nomusu || ''
   $('tela-login').classList.add('oculto')
   $('tela-app').classList.remove('oculto')
+  PnxNotif.iniciar({ sb, app: 'escritorio', alvo: $('pn-alvo'), abrir: abrirPorAviso, categorias: {
+    APROVACAO: ['Aprovações', 'Solicitação nova para aprovar, aprovada ou reprovada'],
+    OCORRENCIA: ['Comodatos', 'Ocorrência nova, mudança de situação e comentários'],
+    NOTA: ['Notas no Sankhya', 'Nota gerada, confirmada, cancelada ou com erro'],
+    VISITA: ['Visitas técnicas', 'Visita concluída ou não realizada'],
+    PECA: ['Peças em conserto', 'Peça levada, pronta, atrasada ou com nova previsão'],
+    UTENSILIO: ['Utensílios', 'Envios, devoluções e cancelamentos'],
+    RESUMO: ['Resumo do dia', 'Às 8h05, com o que está pendente'],
+    SISTEMA: ['Sistema', 'Sankhya sem atualizar'],
+  } }).catch((e) => console.warn('notificacoes', e))
   await carregarTudo()
   setInterval(atualizarStatusSync, 60000)
+}
+// abre a tela certa ao clicar numa notificação
+async function abrirPorAviso(p) {
+  if (p.get('visita') || p.get('peca')) return vtAbrirPorAviso(p)
+  if (p.get('ocorrencia')) {
+    document.querySelector('.menu button[data-aba="comodatos"]').click()
+    for (let i = 0; i < 100 && !co.carregado; i++) await new Promise((r) => setTimeout(r, 150))
+    await coRecarregar()
+    return coAbrir(Number(p.get('ocorrencia')))
+  }
+  if (p.get('aba')) document.querySelector(`.menu button[data-aba="${p.get('aba').replace(/[^a-z]/g, '')}"]`)?.click()
 }
 
 async function carregarTudo() {

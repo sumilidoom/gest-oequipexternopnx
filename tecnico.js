@@ -20,7 +20,7 @@ const tempo = (s) => { if (s == null) return ''; const h = Math.floor(s / 3600),
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1)
 const diaLongo = (s) => cap(data(s).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' }))
 
-const st = { eu: null, modo: 'dia', ref: hoje(), visitas: [], rotas: [], carregando: false }
+const st = { eu: null, modo: 'dia', ref: hoje(), visitas: [], rotas: [], pecas: [], carregando: false }
 
 function aviso(msg, ms = 4000) {
   const el = $('t-aviso'); el.textContent = msg; el.classList.remove('oculto')
@@ -51,7 +51,7 @@ $('t-form').addEventListener('submit', async (e) => {
     entrar()
   } catch (err) { $('t-erro').textContent = erroMsg(err) } finally { bt.disabled = false; bt.textContent = 'Entrar' }
 })
-$('t-sair').addEventListener('click', async () => { await sb.auth.signOut(); location.reload() })
+$('t-sair').addEventListener('click', async () => { await PnxNotif.sair(); await sb.auth.signOut(); location.reload() })
 
 async function entrar() {
   const { data: eu, error } = await sb.rpc('cmd_tec_eu')
@@ -61,17 +61,28 @@ async function entrar() {
   $('t-nome').textContent = st.eu.nome
   $('t-login').classList.add('oculto'); $('t-app').classList.remove('oculto')
   carregar()
+  PnxNotif.iniciar({ sb, app: 'tecnico', alvo: $('pn-alvo'), convite: $('t-convite'), abrir: abrirPorAviso, categorias: {
+    ESCALA: ['Minha escala', 'Visita nova, remarcada ou cancelada'],
+    PECA: ['Peças em conserto', 'Peça pronta, atrasada ou com nova previsão'],
+    RESUMO: ['Resumo do dia', 'De manhã as visitas de hoje, no fim da tarde as de amanhã'],
+  } }).catch((e) => console.warn('notificacoes', e))
+}
+
+// abre o dia ou a peça ao tocar numa notificação
+async function abrirPorAviso(p) {
+  if (p.get('peca')) { st.modo = 'pecas'; return carregar() }
+  if (/^\d{4}-\d\d-\d\d$/.test(p.get('dia') || '')) { st.modo = 'dia'; st.ref = p.get('dia'); await carregar(); document.querySelector(`[data-v="${Number(p.get('visita')) || 0}"]`)?.scrollIntoView({ block: 'center' }) }
 }
 
 // ---------- dados ----------
 function periodo() {
-  if (st.modo === 'dia') return { ini: st.ref, fim: st.ref }
+  if (st.modo === 'dia' || st.modo === 'pecas') return { ini: st.ref, fim: st.ref }
   if (st.modo === 'semana') { const ini = segunda(st.ref); return { ini, fim: somar(ini, 6) } }
   const d = data(st.ref)
   return { ini: iso(new Date(d.getFullYear(), d.getMonth(), 1)), fim: iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)) }
 }
 async function carregar() {
-  if (st.carregando) return
+  if (st.carregando) { st.deNovo = true; return }
   st.carregando = true
   $('t-atualizar').disabled = true
   const { ini, fim } = periodo()
@@ -81,12 +92,14 @@ async function carregar() {
   try {
     const { data: d, error } = await sb.rpc('cmd_tec_minhas_visitas', { p_ini: i2, p_fim: f2 })
     if (error) throw error
-    st.visitas = d?.visitas || []; st.rotas = d?.rotas || []
+    st.visitas = d?.visitas || []; st.rotas = d?.rotas || []; st.pecas = d?.pecas || []
+    $('t-qtd-pecas').textContent = st.pecas.length || ''
     desenhar()
   } catch (e) {
     if (/JWT|sess|token/i.test(erroMsg(e))) { await sb.auth.signOut(); location.reload(); return }
     $('t-conteudo').innerHTML = `<p class="t-vazio">Não foi possível carregar: ${esc(erroMsg(e))}</p>`
   } finally { st.carregando = false; $('t-atualizar').disabled = false }
+  if (st.deNovo) { st.deNovo = false; return carregar() }
 }
 // só mostra km se a rota guardada for das visitas que estão no dia
 const rotaValida = (s) => { const r = st.rotas.find((x) => x.data === s), l = doDia(s).filter((v) => v.lat != null); return r && l.length === (r.ordem || []).length && l.every((v) => r.ordem.map(Number).includes(v.id)) ? r : null }
@@ -100,6 +113,8 @@ function desenhar() {
     : st.modo === 'semana' ? `${data(ini).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} a ${data(fim).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`
       : cap(data(ini).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }))
   $('t-periodo').textContent = txt
+  document.querySelector('.t-periodo').classList.toggle('oculto', st.modo === 'pecas')
+  if (st.modo === 'pecas') return telaPecas()
   if (st.modo === 'dia') return telaDia()
   if (st.modo === 'semana') return telaSemana(ini)
   return telaMes(ini)
@@ -121,7 +136,7 @@ function telaDia() {
   const box = $('t-conteudo')
   if (!l.length) { box.innerHTML = '<p class="t-vazio">Nenhuma visita neste dia.</p>'; return }
   const rota = rotaValida(st.ref)
-  const feitas = l.filter((v) => v.status === 'CONCLUIDA').length
+  const feitas = l.filter((v) => v.status === 'CONCLUIDA' && !v.parcial).length
   const url = linkRota(l.filter((v) => v.status === 'AGENDADA').length ? l.filter((v) => v.status === 'AGENDADA') : l)
   box.innerHTML = `
     <div class="t-resumo"><span class="t-pill">${l.length} visita(s)</span>${feitas ? `<span class="t-pill">${feitas} concluída(s)</span>` : ''}
@@ -130,6 +145,7 @@ function telaDia() {
     ${l.map((v, k) => cartao(v, k + 1)).join('')}`
   box.querySelectorAll('[data-concluir]').forEach((b) => b.addEventListener('click', () => folha(Number(b.dataset.concluir), 'CONCLUIDA')))
   box.querySelectorAll('[data-fotos]').forEach((el) => mostrarFotos(el, st.visitas.find((v) => v.id === Number(el.dataset.fotos)).fotos))
+  box.querySelectorAll('[data-parcial]').forEach((b) => b.addEventListener('click', () => folha(Number(b.dataset.parcial), 'PARCIAL')))
   box.querySelectorAll('[data-nao]').forEach((b) => b.addEventListener('click', () => folha(Number(b.dataset.nao), 'NAO_REALIZADA')))
 }
 function cartao(v, n) {
@@ -138,21 +154,60 @@ function cartao(v, n) {
   const eq = (v.equipamentos || []).map((e) => esc((e.descricao || e.produto || 'Equipamento') + (e.codbem ? ` · plaqueta ${e.codbem}` : ''))).join('<br>')
   const nav = v.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${Number(v.lat)},${Number(v.lng)}&travelmode=driving`
     : v.endereco ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.endereco)}` : ''
-  return `<article class="t-parada ${v.status === 'CONCLUIDA' ? 'concluida' : ''}">
+  const pi = v.status === 'AGENDADA' ? v.peca_instalar : null, pl = v.peca_levada
+  return `<article class="t-parada ${v.status === 'CONCLUIDA' ? 'concluida' : ''} ${v.parcial ? 'parcial' : ''}" data-v="${v.id}">
     <div class="t-parada-cab"><div class="t-num">${v.status === 'CONCLUIDA' ? '✓' : n}</div>
       <div><div class="t-cli">${esc(v.cliente)}</div>${v.endereco ? `<div class="t-end">${esc(v.endereco)}</div>` : ''}</div></div>
     <div class="t-tags"><span class="t-tag">${esc(TIPOS[v.tipo] || v.tipo)}</span>
       ${PRIO[v.prioridade] ? `<span class="t-tag ${String(v.prioridade).toLowerCase()}">${PRIO[v.prioridade]}</span>` : ''}
-      ${v.status === 'CONCLUIDA' ? '<span class="t-tag ok">Concluída</span>' : ''}</div>
+      ${v.status === 'CONCLUIDA' ? `<span class="t-tag ${v.parcial ? 'meio' : 'ok'}">${v.parcial ? 'Resolvida parcialmente' : 'Concluída'}</span>` : ''}</div>
+    ${pi ? `<div class="t-peca-aviso"><b>Levar para instalar: ${esc(pi.peca)}</b><span>${pi.situacao === 'NO_TERCEIRO' ? `Ainda está na ${esc(pi.empresa)}` : `Voltou da ${esc(pi.empresa)}`}</span></div>` : ''}
+    ${pl ? `<div class="t-peca-aviso"><b>Peça em conserto: ${esc(pl.peca)}</b><span>${esc(pl.empresa)} · ${{ NO_TERCEIRO: pl.previsao ? 'previsão ' + dm(pl.previsao) : 'sem previsão', VOLTOU: 'pronta para instalar', INSTALADA: 'instalada', ENCERRADA: 'encerrada' }[pl.situacao]}</span></div>` : ''}
     ${eq ? `<div class="t-bloco"><b>Equipamentos</b><p>${eq}</p></div>` : ''}
     ${v.defeito ? `<div class="t-bloco"><b>Defeito / o que fazer</b><p>${esc(v.defeito)}</p></div>` : ''}
     ${v.solucao ? `<div class="t-bloco"><b>O que foi feito</b><p>${esc(v.solucao)}</p></div>` : ''}
     ${(v.fotos || []).length ? `<div class="t-bloco"><b>Fotos do conserto</b><div class="t-fotos" data-fotos="${v.id}">${v.fotos.map(() => '<span class="t-foto"></span>').join('')}</div></div>` : ''}
     ${!fechada || nav ? `<div class="t-acoes">
       ${nav ? `<a class="largo" href="${nav}" target="_blank" rel="noopener">Ir até o cliente (Google Maps)</a>` : ''}
-      ${podeEncerrar ? `<button data-concluir="${v.id}">Concluir</button><button class="sec" data-nao="${v.id}">Não realizada</button>` : ''}
+      ${podeEncerrar ? `<button class="largo" data-concluir="${v.id}">Concluir</button><button class="sec" data-parcial="${v.id}">Resolver parcialmente</button><button class="sec" data-nao="${v.id}">Não realizada</button>` : ''}
     </div>` : ''}
   </article>`
+}
+
+// ---------- peças em conserto ----------
+const dm = (s) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : '')
+function telaPecas() {
+  const h = hoje()
+  $('t-conteudo').innerHTML = `<h2 class="t-tit">Peças em conserto</h2>` + (st.pecas.map((p) => { const fora = p.situacao === 'NO_TERCEIRO'; const tarde = fora && p.previsao && p.previsao < h; return `<article class="t-parada" data-p="${p.id}">
+    <div class="t-cli">${esc(p.peca)}</div><div class="t-end">${esc(p.cliente)}</div>
+    <div class="t-tags"><span class="t-tag ${fora ? (tarde ? 'alta' : 'meio') : 'ok'}">${fora ? (tarde ? 'Atrasada' : 'Em conserto') : p.retorno_data ? 'Instalar em ' + dm(p.retorno_data) : 'Pronta, falta marcar o dia'}</span></div>
+    <div class="t-bloco"><p>${esc(p.empresa)}\nLevada em ${dm(iso(new Date(p.levada_em)))} · ${p.previsao ? 'previsão ' + dm(p.previsao) : 'sem previsão'}</p></div>
+    <div class="t-acoes">${fora ? `<button data-voltou="${p.id}">Peguei a peça</button><button class="sec" data-prev="${p.id}">Mudar previsão</button>` : `<button class="largo ${p.retorno_data ? 'sec' : ''}" data-voltou="${p.id}">${p.retorno_data ? 'Mudar o dia' : 'Marcar o dia de instalar'}</button>`}</div>
+  </article>` }).join('') || '<p class="t-vazio">Nenhuma peça em conserto.</p>')
+  document.querySelectorAll('[data-voltou]').forEach((b) => b.addEventListener('click', () => folhaPeca(st.pecas.find((p) => p.id === Number(b.dataset.voltou)), true)))
+  document.querySelectorAll('[data-prev]').forEach((b) => b.addEventListener('click', () => folhaPeca(st.pecas.find((p) => p.id === Number(b.dataset.prev)), false)))
+}
+function folhaPeca(p, voltou) {
+  let dia = null
+  $('t-folha-caixa').innerHTML = `<h2>${voltou ? 'Quando vai instalar?' : 'Nova previsão'}</h2><div class="t-end">${esc(p.peca)} · ${esc(p.cliente)}</div>
+    ${voltou ? `<div class="t-dias">${[[hoje(), 'Hoje'], [somar(hoje(), 1), 'Amanhã'], ['', 'Ainda não sei']].map(([d, n]) => `<button type="button" class="sec" data-d="${d}" aria-pressed="false">${n}</button>`).join('')}</div>` : ''}
+    <label>${voltou ? 'Ou outro dia' : 'Dia'} <input type="date" id="t-dia" min="${hoje()}"></label>
+    <p class="t-erro" id="t-folha-erro" role="alert"></p>
+    <div class="t-acoes"><button class="sec" id="t-cancelar">Voltar</button><button id="t-confirmar">Salvar</button></div>`
+  $('t-folha').classList.remove('oculto')
+  const fechar = () => { $('t-folha').classList.add('oculto'); fecharFolha = () => {} }
+  fecharFolha = fechar; $('t-cancelar').onclick = fechar
+  const bs = [...document.querySelectorAll('.t-dias button')]
+  bs.forEach((b) => b.addEventListener('click', () => { dia = b.dataset.d; $('t-dia').value = ''; bs.forEach((x) => x.setAttribute('aria-pressed', x === b)) }))
+  $('t-dia').addEventListener('change', () => { dia = $('t-dia').value || null; bs.forEach((x) => x.setAttribute('aria-pressed', 'false')) })
+  $('t-confirmar').onclick = async () => {
+    if (dia == null || (!voltou && !dia)) { $('t-folha-erro').textContent = 'Escolha o dia.'; return }
+    const bt = $('t-confirmar'); bt.disabled = true
+    const { error } = voltou ? await sb.rpc('cmd_peca_voltou', { p_id: p.id, p_data: dia || null }) : await sb.rpc('cmd_peca_previsao', { p_id: p.id, p_previsao: dia })
+    bt.disabled = false
+    if (error) { $('t-folha-erro').textContent = erroMsg(error); return }
+    fechar(); aviso(voltou ? (dia ? `Instalação marcada para ${dm(dia)}.` : 'Peça marcada como pronta.') : 'Previsão atualizada.'); carregar()
+  }
 }
 
 function telaSemana(ini) {
@@ -215,33 +270,42 @@ const rascunho = {
   ler: (id) => { try { return localStorage.getItem('pnx-tec-texto-' + id) || '' } catch { return '' } },
   gravar: (id, t) => { try { if (t) localStorage.setItem('pnx-tec-texto-' + id, t); else localStorage.removeItem('pnx-tec-texto-' + id) } catch { /* sem armazenamento */ } },
 }
+const empresas = {
+  ler: () => { let l = []; try { l = JSON.parse(localStorage.getItem('pnx-tec-empresas') || '[]') } catch { /* sem armazenamento */ } return [...new Set([...l, ...st.pecas.map((p) => p.empresa)])] },
+  gravar: (n) => { try { localStorage.setItem('pnx-tec-empresas', JSON.stringify([...new Set([n, ...empresas.ler()])].slice(0, 20))) } catch { /* sem armazenamento */ } },
+}
 let fecharFolha = () => {}
 function folha(id, status) {
   const v = st.visitas.find((x) => x.id === id)
-  const concluir = status === 'CONCLUIDA'
+  const concluir = status === 'CONCLUIDA', parcial = status === 'PARCIAL', comFoto = concluir || parcial
   const fotos = [] // { blob, url, caminho }
   let enviando = false
   $('t-folha-caixa').innerHTML = `
-    <h2>${concluir ? 'Concluir visita' : 'Visita não realizada'}</h2>
+    <h2>${concluir ? 'Concluir visita' : parcial ? 'Resolver parcialmente' : 'Visita não realizada'}</h2>
     <div class="t-end">${esc(v?.cliente || '')}</div>
-    ${concluir ? `<div class="t-foto-area">
-      <b>Foto do conserto</b>
+    ${parcial ? `<p class="t-end">Você leva a peça para consertar e volta para instalar. Um retorno fica aberto para você.</p>
+    <label>Peça levada <input id="t-peca" autocomplete="off" placeholder="Ex.: compressor"></label>
+    <label>Empresa que vai consertar <input id="t-empresa" list="t-empresas" autocomplete="off" placeholder="Nome da empresa"></label><datalist id="t-empresas">${empresas.ler().map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label>Previsão de volta <input type="date" id="t-previsao" min="${hoje()}"></label>` : ''}
+    ${comFoto ? `<div class="t-foto-area">
+      <b>${parcial ? 'Foto da peça ou do equipamento (opcional)' : 'Foto do conserto'}</b>
       <div class="t-fotos" id="t-fotos"></div>
       <div class="t-foto-bt">
         <label class="t-bt-foto" id="t-lb-camera">Tirar foto<input type="file" id="t-camera" accept="image/*" capture="environment"></label>
         <label class="t-bt-foto sec" id="t-lb-galeria">Escolher da galeria<input type="file" id="t-galeria" accept="image/*" multiple></label>
       </div></div>` : ''}
-    <label>${concluir ? 'O que foi feito' : 'Motivo'} <textarea id="t-texto" rows="3" placeholder="${concluir ? 'Ex.: trocado o termostato, equipamento gelando' : 'Ex.: loja fechada, responsável ausente'}">${esc(concluir ? rascunho.ler(id) : '')}</textarea></label>
-    ${concluir ? '' : '<p class="t-end">A visita volta para o escritório reagendar.</p>'}
+    <label>${concluir ? 'O que foi feito' : parcial ? 'O que já foi feito (opcional)' : 'Motivo'} <textarea id="t-texto" rows="3" placeholder="${concluir ? 'Ex.: trocado o termostato, equipamento gelando' : parcial ? 'Ex.: equipamento desligado até a peça voltar' : 'Ex.: loja fechada, responsável ausente'}">${esc(comFoto ? rascunho.ler(id) : '')}</textarea></label>
+    ${comFoto ? '' : '<p class="t-end">A visita volta para o escritório reagendar.</p>'}
     <p class="t-erro" id="t-folha-erro" role="alert"></p>
     <div class="t-acoes"><button class="sec" id="t-cancelar">Voltar</button><button id="t-confirmar">${concluir ? 'Concluir' : 'Registrar'}</button></div>`
   $('t-folha').classList.remove('oculto')
   const erro = (m) => { $('t-folha-erro').textContent = m || '' }
+  $('t-folha-caixa').oninput = () => erro('')
   const fechar = () => { fotos.forEach((f) => URL.revokeObjectURL(f.url)); $('t-folha').classList.add('oculto'); fecharFolha = () => {} }
   // toque fora só fecha se não houver foto para perder
   fecharFolha = () => { if (!enviando && !fotos.length) fechar() }
   $('t-cancelar').onclick = () => { if (!enviando && (!fotos.length || confirm('Sair sem concluir? As fotos tiradas serão descartadas.'))) fechar() }
-  if (!concluir) setTimeout(() => $('t-texto').focus(), 50)
+  if (!comFoto) setTimeout(() => $('t-texto').focus(), 50)
   else {
     $('t-texto').addEventListener('input', () => rascunho.gravar(id, $('t-texto').value))
     const desenharFotos = () => {
@@ -263,26 +327,29 @@ function folha(id, status) {
   $('t-confirmar').onclick = async () => {
     const bt = $('t-confirmar'), texto = $('t-texto').value.trim()
     if (concluir && !fotos.length) return erro('Tire a foto do conserto para concluir.')
-    if (!texto) { $('t-texto').focus(); return erro(concluir ? 'Descreva o que foi feito.' : 'Informe o motivo.') }
+    if (parcial) for (const [i, m] of [['t-peca', 'Informe a peça levada.'], ['t-empresa', 'Informe a empresa que vai consertar.']]) if (!$(i).value.trim()) { $(i).focus(); return erro(m) }
+    if (!texto && !parcial) { $('t-texto').focus(); return erro(concluir ? 'Descreva o que foi feito.' : 'Informe o motivo.') }
     erro(''); enviando = true; bt.disabled = true; $('t-cancelar').disabled = true
     try {
-      if (concluir) {
+      if (comFoto) {
         for (const [k, f] of fotos.entries()) {
           if (f.caminho) continue // já subiu numa tentativa anterior
           bt.textContent = `Enviando foto ${k + 1} de ${fotos.length}…`
           const ext = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' }[f.blob.type] || 'jpg'
           const caminho = `${id}/${Date.now()}-${k + 1}.${ext}`
           const { error } = await sb.storage.from('visitas-fotos').upload(caminho, f.blob, { contentType: f.blob.type || 'image/jpeg' })
-          if (error) throw new Error('A foto não foi enviada. Confira o sinal do celular e toque em Concluir de novo.')
+          if (error) throw new Error('A foto não foi enviada. Confira o sinal do celular e toque no botão de novo.')
           f.caminho = caminho
         }
-        bt.textContent = 'Concluindo…'
+        bt.textContent = 'Salvando…'
       }
       const { error } = concluir ? await sb.rpc('cmd_tec_visita_concluir', { p_id: id, p_texto: texto, p_fotos: fotos.map((f) => f.caminho) })
+        : parcial ? await sb.rpc('cmd_tec_visita_parcial', { p_id: id, p_texto: texto, p_peca: $('t-peca').value, p_empresa: $('t-empresa').value, p_previsao: $('t-previsao').value || null, p_fotos: fotos.map((f) => f.caminho) })
         : await sb.rpc('cmd_tec_visita_status', { p_id: id, p_status: status, p_texto: texto })
       if (error) throw error
+      if (parcial) empresas.gravar($('t-empresa').value.trim())
       rascunho.gravar(id, ''); fechar()
-      aviso(concluir ? 'Visita concluída.' : 'Registrado. O escritório vai reagendar.')
+      aviso(concluir ? 'Visita concluída.' : parcial ? 'Registrado. A peça está em “Peças”.' : 'Registrado. O escritório vai reagendar.')
       carregar()
     } catch (e) {
       const m = erroMsg(e)

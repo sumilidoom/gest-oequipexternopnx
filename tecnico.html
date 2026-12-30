@@ -9,10 +9,11 @@
   <title>Minhas visitas · Pannemix</title>
   <link rel="manifest" href="tecnico.webmanifest" />
   <link rel="icon" href="tecnico-icone.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="tecnico-icone.svg" />
+  <link rel="apple-touch-icon" href="icones/apple-180.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Yellowtail&display=swap" />
-  <link rel="stylesheet" href="tecnico.css?v=2" />
+  <link rel="stylesheet" href="tecnico.css?v=3" />
+  <link rel="stylesheet" href="notificacoes.css?v=3" />
 </head>
 <body>
   <section id="t-login" class="t-login oculto">
@@ -30,6 +31,7 @@
     <header class="t-topo">
       <div><span class="t-ola">Olá,</span> <b id="t-nome"></b></div>
       <div class="t-topo-bt">
+        <div id="pn-alvo"></div>
         <button class="t-icone" id="t-atualizar" title="Atualizar" aria-label="Atualizar">⟳</button>
         <button class="t-sair" id="t-sair">Sair</button>
       </div>
@@ -38,7 +40,9 @@
       <button data-modo="dia" class="ativo">Dia</button>
       <button data-modo="semana">Semana</button>
       <button data-modo="mes">Mês</button>
+      <button data-modo="pecas">Peças<span id="t-qtd-pecas"></span></button>
     </nav>
+    <div id="t-convite"></div>
     <div class="t-periodo">
       <button class="t-icone" id="t-ant" aria-label="Anterior">‹</button>
       <button class="t-periodo-txt" id="t-periodo" title="Voltar para hoje"></button>
@@ -52,6 +56,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
-  <script src="tecnico.js?v=2"></script>
+  <script src="notificacoes.js?v=3"></script>
+  <script src="tecnico.js?v=3"></script>
 </body>
 </html>

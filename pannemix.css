@@ -483,3 +483,16 @@ button.perigo { color: var(--bordo-claro); }
 .vt-chip:hover { background: var(--card); border-color: var(--ouro); }
 .vf-dados .vf-fotos { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
 .vf-fotos img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; border: 1px solid var(--linha); display: block; }
+/* cabeçalho com sino e peças em conserto */
+.cabecalho { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+#pn-alvo { min-width: 44px; min-height: 44px; }
+.vt-chip.parcial { border-color: var(--ouro); opacity: .8; }
+.vt-peca { cursor: default; }
+.vt-peca-bt { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.vt-peca-bt button { padding: 7px 12px; font-size: 13px; } .vt-peca-bt input { width: 150px; padding: 6px 10px; color-scheme: dark; }
+#vt-subabas .selo { margin-left: 4px; }
+.vf-peca { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -12px 0 24px; padding: 12px 16px; border: 1px solid var(--ouro); border-radius: 12px; }
+.vf-peca b { flex: 1 1 100%; } .vf-peca span { flex: 1; font-size: 13px; color: var(--texto-2); }
+.vf-motivo label { display: block; margin-top: 10px; } .vf-motivo label input, .vf-motivo label textarea { margin-top: 5px; }
+.vf-motivo p { margin: 0 0 4px; }
+.vt-tec-cab { flex-wrap: wrap; }
