@@ -200,7 +200,7 @@ function vtDesenharDemandas() {
   $('vt-demandas').innerHTML = l.length ? l.map((v) => `
     <div class="vt-item" data-visita="${v.id}">
       <div><b>${esc(v.cliente)}</b> ${atrasada(v) ? `<span class="tag erro">atrasada: era ${dataBR(v.data).slice(0, 5)}</span>` : ''} ${v.peca_instalar?.situacao === 'VOLTOU' ? '<span class="tag ok">peça pronta</span>' : ''} ${v.prioridade !== 'NORMAL' ? `<span class="tag erro">${v.prioridade}</span>` : ''} ${v.lat == null ? '<span class="tag alerta">sem localização</span>' : ''}</div>
-      <div class="sutil">${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}${(v.equipamentos || []).length ? ' · ' + v.equipamentos.map((e) => esc(e.descricao || e.codbem || '')).join(', ') : ''}</div>
+      <div class="sutil">${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}${(v.equipamentos || []).length ? ' · ' + v.equipamentos.map(vtEquipHtml).join(', ') : ''}</div>
       ${v.defeito ? `<div class="sutil vt-defeito">${esc(v.defeito)}</div>` : ''}
     </div>`).join('') : '<p class="sutil">Nenhuma demanda sem agenda. Crie uma visita em “Nova visita” ou clicando num cliente no mapa.</p>'
   document.querySelectorAll('#vt-demandas [data-visita]').forEach((b) => b.addEventListener('click', () => vtAbrirVisita(Number(b.dataset.visita))))
@@ -645,7 +645,7 @@ function vtImprimir(tec, data) {
     <p><b>Técnico:</b> ${esc(t?.nome || '')} · <b>Saída:</b> ${esc(t?.base_endereco || '')}${rota?.distancia_m ? ` · <b>Percurso:</b> ${vtKm(rota.distancia_m)}, ${vtTempo(rota.duracao_s)}` : ''}</p>
     <table><thead><tr><th>#</th><th>Cliente</th><th>Endereço</th><th>Serviço / equipamentos</th><th>Chegada</th><th>Assinatura do cliente</th></tr></thead>
     <tbody>${l.map((v, k) => `<tr><td>${k + 1}</td><td>${esc(v.cliente)}</td><td>${esc(v.endereco || '')}</td>
-      <td>${esc(VT_TIPOS[v.tipo])}${(v.equipamentos || []).length ? ': ' + v.equipamentos.map((e) => esc((e.descricao || '') + (e.codbem ? ' [' + e.codbem + ']' : ''))).join(', ') : ''}${v.defeito ? '<br>' + esc(v.defeito) : ''}</td>
+      <td>${esc(VT_TIPOS[v.tipo])}${(v.equipamentos || []).length ? ': ' + v.equipamentos.map((e) => esc((e.descricao || '') + (e.codbem ? ' [' + e.codbem + ']' : e.externo ? ' (da loja)' : ''))).join(', ') : ''}${v.defeito ? '<br>' + esc(v.defeito) : ''}</td>
       <td style="width:60px"></td><td style="width:150px"></td></tr>`).join('')}</tbody></table>
   </div>`
   window.print()
@@ -658,6 +658,8 @@ function vtAbrirVisita(id) {
 }
 // Formulário em 3 passos: cliente → o que arrumar → quando e quem. Nada de campo obrigatório escondido:
 // sem dia escolhido, a visita fica em Demandas; com dia, já sugere o técnico mais livre.
+// equipamento da própria loja (sem comodato): { codprod: null, codbem: null, descricao, externo: true }. Não entra em saldo, estoque nem notas.
+const vtEquipHtml = (e) => esc(e.descricao || e.codbem || '') + (e.externo ? ' <span class="sutil">(da loja)</span>' : '')
 const VT_DEFEITOS = ['Não liga', 'Não gela', 'Não esquenta', 'Vazando', 'Fazendo barulho', 'Porta ou borracha', 'Resistência', 'Termostato', 'Quebrado']
 async function vtVisitaForm(v, padrao) {
   const st = v?.status || 'PENDENTE'
@@ -684,7 +686,9 @@ async function vtVisitaForm(v, padrao) {
       <button class="secundario" id="vf-mapa">Ver no mapa</button>
     </div><div id="vf-motivo"></div>` : ''}
     <div id="vf-corpo" class="${temCliente() ? '' : 'oculto'}">
-      <section><h4>O que precisa de atenção?</h4><div id="vf-equip" class="vf-lista"></div></section>
+      <section><h4>O que precisa de atenção?</h4><div id="vf-equip" class="vf-lista"></div>
+        <div class="vf-fora"><label for="vf-fora">Equipamento da loja, que não é da Pannemix</label>
+          <div><input id="vf-fora" maxlength="120" autocomplete="off" placeholder="Ex.: Forno Venâncio 5 telas"><button type="button" class="secundario" id="vf-fora-ok">Adicionar</button></div></div></section>
       <section><h4>Qual o problema?</h4>
         <div class="vf-pilulas" id="vf-defeitos">${VT_DEFEITOS.map((d) => `<button type="button" data-d="${d}">${d}</button>`).join('')}</div>
         <textarea id="vf-defeito" rows="2" aria-label="Descrição do problema" placeholder="Se quiser, descreva melhor">${esc(v?.defeito || '')}</textarea></section>
@@ -702,7 +706,7 @@ async function vtVisitaForm(v, padrao) {
     <dl class="vf-dados">
       <dt>Situação</dt><dd><span class="tag ${vtSit(v)[1]}">${vtSit(v)[0]}</span></dd>
       <dt>Visita</dt><dd>${esc(VT_TIPOS[v.tipo] || v.tipo)}${v.data ? ' · ' + dataBR(v.data) : ''}${v.tecnico ? ' · ' + esc(v.tecnico) : ''}</dd>
-      ${f.equipamentos.length ? `<dt>Equipamentos</dt><dd>${f.equipamentos.map((e) => esc(e.descricao || '') + (e.codbem ? ` <span class="chip">${esc(e.codbem)}</span>` : '')).join('<br>')}</dd>` : ''}
+      ${f.equipamentos.length ? `<dt>Equipamentos</dt><dd>${f.equipamentos.map((e) => vtEquipHtml(e) + (e.codbem ? ` <span class="chip">${esc(e.codbem)}</span>` : '')).join('<br>')}</dd>` : ''}
       ${v.defeito ? `<dt>Problema</dt><dd>${esc(v.defeito)}</dd>` : ''}
       ${v.solucao ? `<dt>O que foi feito</dt><dd>${esc(v.solucao)}</dd>` : ''}
       ${(v.fotos || []).length ? `<dt>Fotos</dt><dd class="vf-fotos" id="vf-fotos">Carregando…</dd>` : ''}
@@ -727,7 +731,7 @@ async function vtVisitaForm(v, padrao) {
   }
   const escolher = (p) => {
     const c = vt.clientes.find((x) => x.id === p.cliente_id)
-    if (p.cliente_id !== f.cliente_id || p.codparc !== f.codparc) f.equipamentos = []
+    if (p.cliente_id !== f.cliente_id || p.codparc !== f.codparc) { f.equipamentos = []; $('vf-fora').value = '' }
     f.cliente_id = p.cliente_id; f.codparc = p.codparc; f.nome = p.nome; f.endereco = c?.endereco || ''
     cartaoCliente(); $('vf-corpo').classList.remove('oculto'); equipamentos(); pe()
   }
@@ -759,22 +763,27 @@ async function vtVisitaForm(v, padrao) {
   if (!aberta) return
 
   // ----- equipamentos -----
-  const mesmo = (e, o) => e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null)
+  const nomeEq = (e) => String(e.descricao || '').trim().replace(/\s+/g, ' ').toUpperCase()
+  const mesmo = (e, o) => (e.externo || o.externo ? !!e.externo === !!o.externo && nomeEq(e) === nomeEq(o) : e.codprod === o.codprod && (e.codbem || null) === (o.codbem || null))
   async function equipamentos() {
     const box = $('vf-equip'), cli = f.cliente_id
     if (!temCliente()) return
     const c = vt.clientes.find((x) => x.id === cli)
-    const { data: bens } = cli ? await sb.from('cmd_v_bens').select('codprod, codbem, produto').eq('cliente_id', cli).eq('situacao', 'CLIENTE').order('codbem') : { data: [] }
+    const [{ data: bens }, { data: antes }] = cli ? await Promise.all([
+      sb.from('cmd_v_bens').select('codprod, codbem, produto').eq('cliente_id', cli).eq('situacao', 'CLIENTE').order('codbem'),
+      sb.from('cmd_v_visitas').select('equipamentos').eq('cliente_id', cli).order('id', { ascending: false }).limit(60), // da loja já atendidos: ficam prontos para marcar
+    ]) : [{ data: [] }, { data: [] }]
     if (cli !== f.cliente_id || !box.isConnected) return
     const ops = [
       ...(bens || []).map((b) => ({ codprod: b.codprod, codbem: b.codbem, descricao: b.produto })),
       ...(c?.itens || []).filter((i) => !(bens || []).some((b) => b.codprod === i.codprod)).sort((a, b) => a.qtd - b.qtd).map((i) => ({ codprod: i.codprod, codbem: null, descricao: i.produto, qtd: i.qtd })),
     ]
+    for (const e of (antes || []).flatMap((x) => x.equipamentos || [])) if (e.externo && !ops.some((o) => mesmo(e, o))) ops.push({ codprod: null, codbem: null, descricao: e.descricao, externo: true })
     f.equipamentos.forEach((e) => { if (!ops.some((o) => mesmo(e, o))) ops.unshift(e) })
     ops.sort((a, b) => f.equipamentos.some((e) => mesmo(e, b)) - f.equipamentos.some((e) => mesmo(e, a)))
     const curto = ops.length > 6 ? Math.max(5, f.equipamentos.length) : ops.length
     box.innerHTML = ops.map((o, k) => `<button type="button" class="vf-item marca ${k >= curto ? 'oculto' : ''}" data-k="${k}" aria-pressed="${f.equipamentos.some((e) => mesmo(e, o))}"><i></i><span><b>${esc(o.descricao)}</b>
-      <small>${o.codbem ? 'Plaqueta ' + esc(o.codbem) : o.qtd ? `${num(o.qtd)} no cliente` : ''}</small></span></button>`).join('') || '<p class="sutil">Nenhum equipamento registrado neste cliente. Descreva abaixo.</p>'
+      <small>${o.externo ? 'Da loja, não é da Pannemix' : o.codbem ? 'Plaqueta ' + esc(o.codbem) : o.qtd ? `${num(o.qtd)} no cliente` : ''}</small></span></button>`).join('') || '<p class="sutil">Nenhum equipamento da Pannemix neste cliente. Escreva abaixo o equipamento da loja.</p>'
     if (curto < ops.length) {
       box.insertAdjacentHTML('beforeend', `<button type="button" class="vf-link" id="vf-mais">Ver todos os ${ops.length} equipamentos</button>`)
       $('vf-mais').addEventListener('click', (ev) => { box.querySelectorAll('.oculto').forEach((x) => x.classList.remove('oculto')); ev.currentTarget.remove() })
@@ -783,10 +792,18 @@ async function vtVisitaForm(v, padrao) {
       const o = ops[Number(b.dataset.k)], liga = b.getAttribute('aria-pressed') !== 'true'
       b.setAttribute('aria-pressed', liga)
       f.equipamentos = f.equipamentos.filter((e) => !mesmo(e, o))
-      if (liga) f.equipamentos.push({ codprod: o.codprod, codbem: o.codbem, descricao: o.descricao })
+      if (liga) f.equipamentos.push({ codprod: o.codprod, codbem: o.codbem, descricao: o.descricao, ...(o.externo ? { externo: true } : {}) })
     }))
   }
   equipamentos()
+  const addFora = () => {
+    const i = $('vf-fora'), novo = { codprod: null, codbem: null, descricao: i.value.trim().replace(/\s+/g, ' '), externo: true }
+    if (!novo.descricao) return false
+    if (!f.equipamentos.some((e) => mesmo(e, novo))) f.equipamentos.push(novo)
+    i.value = ''; return true
+  }
+  $('vf-fora-ok').addEventListener('click', () => { if (addFora()) equipamentos(); $('vf-fora').focus() })
+  $('vf-fora').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); if (addFora()) equipamentos() } })
 
   // ----- problema -----
   const txt = $('vf-defeito')
@@ -853,6 +870,7 @@ async function vtVisitaForm(v, padrao) {
 
   $('vf-salvar').addEventListener('click', async (ev) => {
     const bt = ev.currentTarget
+    if (addFora()) equipamentos() // escreveu e não tocou em Adicionar
     if (!f.equipamentos.length && !txt.value.trim()) { txt.focus(); return aviso('Marque o equipamento ou descreva o problema.') }
     if (f.data && !f.tec) return aviso('Escolha quem vai.')
     bt.disabled = true

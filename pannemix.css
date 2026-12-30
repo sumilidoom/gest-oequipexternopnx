@@ -499,3 +499,8 @@ button.perigo { color: var(--bordo-claro); }
 #pn-convite-esc { padding: 16px 36px 0; } #pn-convite-esc:empty { display: none; } #pn-convite-esc .pn-convite { margin: 0; }
 /* barra e fundo do celular: só aparecem em celular.css */
 #cel-barra, #cel-fundo { display: none; }
+.vf-fora { margin-top: 14px; }
+.vf-fora label { margin: 0 0 6px; font-size: 13px; }
+.vf-fora > div { display: flex; gap: 8px; }
+.vf-fora input { flex: 1; min-width: 0; font-size: 16px; padding: 12px 14px; background: var(--card); }
+.vf-fora button { flex: none; }

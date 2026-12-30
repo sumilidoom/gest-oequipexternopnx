@@ -151,7 +151,7 @@ function telaDia() {
 function cartao(v, n) {
   const fechada = v.status !== 'AGENDADA'
   const podeEncerrar = v.status === 'AGENDADA' && v.data <= hoje()
-  const eq = (v.equipamentos || []).map((e) => esc((e.descricao || e.produto || 'Equipamento') + (e.codbem ? ` · plaqueta ${e.codbem}` : ''))).join('<br>')
+  const eq = (v.equipamentos || []).map((e) => esc((e.descricao || e.produto || 'Equipamento') + (e.codbem ? ` · plaqueta ${e.codbem}` : e.externo ? ' · da loja, não é da Pannemix' : ''))).join('<br>')
   const nav = v.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${Number(v.lat)},${Number(v.lng)}&travelmode=driving`
     : v.endereco ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.endereco)}` : ''
   const pi = v.status === 'AGENDADA' ? v.peca_instalar : null, pl = v.peca_levada
